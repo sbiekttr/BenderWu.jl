@@ -480,6 +480,66 @@ function _fill_Akl!(Akl, ε, pot::Potential{T}, ν, plan) where T
     nothing
 end
 
+# Rational potentials: the same recurrence on integers. Column l is stored as
+# numerators over one common denominator, A(k, l) = columns[l+1][k+1] / dens[l+1],
+# so a cell is a sum of integer products and needs one gcd, with the small
+# divisor ω(k-ν). Reduced fractions would need several gcds per product.
+function _fill_Akl!(Akl, ε, pot::Potential{Rational{BigInt}}, ν, plan)
+    fill!(Akl, zero(eltype(Akl)))
+    fill!(ε, zero(eltype(ε)))
+    maxorder = length(plan.degrees) - 1
+    _fill_energies!(ε, pot, ν, maxorder)
+    ω, v, degrees = pot.ω, pot.vcoeffs, plan.degrees
+    columns = [BigInt[] for _ in 0:maxorder]
+    dens = [big(1) for _ in 0:maxorder]
+    for l in 0:maxorder
+        degrees[l+1] < 0 && continue
+        kmax = ν + degrees[l+1]
+        x = [BigInt() for _ in 0:kmax+2]            # +2: the read at k+2
+        iszero(l) && (x[ν+1] = big(1))
+        # Earlier columns that enter, as (shift in k, order, factor).
+        sources = [(0, l-n, ε[n+1]) for n in 2:2:l if !iszero(ε[n+1]) && degrees[l-n+1] >= 0]
+        append!(sources, [(n+2, l-n, -v[n+1]) for n in pot._active_orders if n <= l && degrees[l-n+1] >= 0])
+        den = foldl(lcm, (c.den * dens[j+1] for (_, j, c) in sources); init=big(1))
+        factors = [c.num * div(den, c.den * dens[j+1]) for (_, j, c) in sources]
+        # Parity: only k with k + l + ν even are nonzero. Order 0 starts below ν.
+        for k in (iszero(l) ? ν-2 : kmax - isodd(kmax + l + ν)):-2:0
+            k == ν && continue
+            y = _muladd!(BigInt(), x[k+3], big((k+2) * (k+1) ÷ 2))
+            for (i, (shift, j, _)) in enumerate(sources)
+                0 <= k - shift <= ν + degrees[j+1] || continue
+                _muladd!(y, factors[i], columns[j+1][k-shift+1])
+            end
+            iszero(y) && continue
+            # Divide by ω(k-ν). What does not divide y moves into the common
+            # denominator, which rescales everything already in this column.
+            _mul!(y, ω.den)
+            d = ω.num * (k - ν)
+            g = copysign(gcd(y, d), d)
+            x[k+1] = div(y, g)
+            r = div(d, g)
+            isone(r) && continue
+            den *= r
+            for i in k+3:2:kmax+1
+                _mul!(x[i], r)
+            end
+            foreach(c -> _mul!(c, r), factors)
+        end
+        g = den
+        for y in x
+            isone(g) && break
+            g = gcd(g, y)
+        end
+        dens[l+1] = div(den, g)
+        columns[l+1] = isone(g) ? x : [div(y, g) for y in x]
+        for k in 0:kmax
+            y = columns[l+1][k+1]
+            iszero(y) || (Akl[k+1, l+1] = y // dens[l+1])
+        end
+    end
+    return nothing
+end
+
 """
     eigenstate_coeffs(pot, ν, l)
 
