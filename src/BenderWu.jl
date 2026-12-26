@@ -663,12 +663,15 @@ function epoly_taylor_derivatives(epoly)
 end
 
 # k!·c in type T, with k! given as a BigInt. For floats, k! can overflow T while
-# the product does not, so split off a power of two. The conversion of k! to T
-# keeps the result independent of the BigFloat precision.
+# the product does not. Then shift k! into the range of T, multiply, and undo the
+# shift. Converting k! to T first keeps the result independent of the BigFloat
+# precision.
 _times_factorial(::Type{T}, fact::BigInt, c) where T = T(fact * c)
 function _times_factorial(::Type{T}, fact::BigInt, c) where T<:AbstractFloat
-    e = ndigits(fact, base=2)
-    return ldexp(T(fact // big(2)^e) * T(c), e)
+    f = T(fact)
+    isfinite(f) && return f * c
+    shift = ndigits(fact, base=2) - exponent(floatmax(T))
+    return ldexp(T(fact >> shift) * c, shift)
 end
 
 """
