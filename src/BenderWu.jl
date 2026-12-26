@@ -346,15 +346,16 @@ end
 Fill pre-allocated arrays `Akl` and `ε` in-place with wave function coefficients
 and energy corrections up to perturbation order `maxorder` for quantum number `ν`.
 
-Each order `l` of `Akl` is computed in three steps:
+In floating point, each order `l` of `Akl` is computed in three steps:
 
 1. Compute `Akl[k, l]` for k > ν (descending from K_l^(ν))
 2. Compute `ε[l]` from the boundary condition at k = ν
 3. Compute `Akl[k, l]` for k < ν (descending from ν−1)
 
-In floating point, `ε` is then overwritten with the more accurate result of
-[`energy_coeffs`](@ref). In exact arithmetic the two are equal. The entries of
-`Akl` overflow at high levels.
+`ε` is then overwritten with the more accurate result of [`energy_coeffs`](@ref).
+The entries of `Akl` overflow at high levels. For rational potentials, the
+energies come from `energy_coeffs` first, and each order of `Akl` is then filled
+from the highest k down in integer arithmetic.
 
 Use `initialize_Akl_eps` to allocate arrays of the correct size. Buffers may
 be reused across levels, potentials and orders as long as they are at least as
@@ -482,8 +483,8 @@ end
 
 # Rational potentials: the same recurrence on integers. Column l is stored as
 # numerators over one common denominator, A(k, l) = columns[l+1][k+1] / dens[l+1],
-# so a cell is a sum of integer products and needs one gcd, with the small
-# divisor ω(k-ν). Reduced fractions would need several gcds per product.
+# so a cell is a sum of integer products and needs one gcd, with the numerator of
+# ω(k-ν). Reduced fractions would need several gcds per product.
 function _fill_Akl!(Akl, ε, pot::Potential{Rational{BigInt}}, ν, plan)
     fill!(Akl, zero(eltype(Akl)))
     fill!(ε, zero(eltype(ε)))
@@ -502,17 +503,20 @@ function _fill_Akl!(Akl, ε, pot::Potential{Rational{BigInt}}, ν, plan)
         append!(sources, [(n+2, l-n, -v[n+1]) for n in pot._active_orders if n <= l && degrees[l-n+1] >= 0])
         den = foldl(lcm, (c.den * dens[j+1] for (_, j, c) in sources); init=big(1))
         factors = [c.num * div(den, c.den * dens[j+1]) for (_, j, c) in sources]
-        # Parity: only k with k + l + ν even are nonzero. Order 0 starts below ν.
-        for k in (iszero(l) ? ν-2 : kmax - isodd(kmax + l + ν)):-2:0
+        growth = Tuple{Int,BigInt}[]                # (k, r): cell k enlarged den by r
+        # Parity: only k with k + l + ν even are nonzero, and kmax is one of
+        # them. Order 0 starts below ν.
+        for k in (iszero(l) ? ν-2 : kmax):-2:0
             k == ν && continue
-            y = _muladd!(BigInt(), x[k+3], big((k+2) * (k+1) ÷ 2))
+            y = _muladd!(BigInt(), x[k+3], big(widemul(k+2, k+1) ÷ 2))
             for (i, (shift, j, _)) in enumerate(sources)
                 0 <= k - shift <= ν + degrees[j+1] || continue
                 _muladd!(y, factors[i], columns[j+1][k-shift+1])
             end
             iszero(y) && continue
             # Divide by ω(k-ν). What does not divide y moves into the common
-            # denominator, which rescales everything already in this column.
+            # denominator. The next cell reads only x[k+1] of this column, so the
+            # cells above can wait for the rescaling below.
             _mul!(y, ω.den)
             d = ω.num * (k - ν)
             g = copysign(gcd(y, d), d)
@@ -520,10 +524,14 @@ function _fill_Akl!(Akl, ε, pot::Potential{Rational{BigInt}}, ν, plan)
             r = div(d, g)
             isone(r) && continue
             den *= r
-            for i in k+3:2:kmax+1
-                _mul!(x[i], r)
-            end
+            push!(growth, (k, r))
             foreach(c -> _mul!(c, r), factors)
+        end
+        # Bring every cell to the final denominator: multiply by the r of all lower k.
+        scale = big(1)
+        for k in 0:kmax
+            _mul!(x[k+1], scale)
+            !isempty(growth) && k == last(growth)[1] && _mul!(scale, pop!(growth)[2])
         end
         g = den
         for y in x
