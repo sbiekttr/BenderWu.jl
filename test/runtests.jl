@@ -231,8 +231,17 @@ end
             @test all(==(7), Akl) && all(==(7), ε)
             @test close(energy_coeffs(p, 0, 2), exact(vc, 0, 2))
         end
-        # x⁵ cannot contribute up to order 3, so it must not affect the scale.
-        @test energy_coeffs(Potential([0.5, 0.0, 1e-200, 1e300]), 0, 3)[3] ≈ 7.5e-201
+        # The same with equal couplings but very different powers.
+        @test_throws "too far apart" ε_l(Potential([2 => 128.0, 5 => 2.0^29, 130 => 2.0^29]), 0, 128)
+        # x⁵ only enters in pairs, from order 6 on, so it must not affect the scale.
+        @test ε_l(Potential([0.5, 0.0, 1e-100, 1e300]), 0, 4) ≈ -2.625e-200
+        # ε_l needs only its own order. An exact zero is no error.
+        @test ε_l(Potential([0.5, 0.0, 1e-200, 0.0, 1e300]), 0, 4) ≈ 1.875e300
+        @test iszero(ε_l(Potential([0.5, 6.0, 66.0]), 0, 2))
+        # Float32 and Float16 have too little range for the scaled recurrence.
+        for (vc, ν, l) in [(Float32[0.5, 0.0, 1/512], 100, 80), (Float16[0.5, 0.0, 1/512], 100, 12)]
+            @test ε_l(Potential(vc), ν, l) ≈ last(exact(vc, ν, l))
+        end
         # Float16: m(m-1)(m-2) and 2ν+1 overflow, the energies do not.
         @test ε_l(Potential([2 => Float16(32), 44 => Float16(1)]), 0, 42) ≈ prod(big.(1:2:43)) // big(16)^22 rtol = 0.01
         @test ε_l(Potential(Float16[0.5, 0.0, 1/16384]), 20000, 2) ≈ 36622.925 rtol = 0.01

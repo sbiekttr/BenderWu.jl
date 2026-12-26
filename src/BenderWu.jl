@@ -301,7 +301,8 @@ function ε_l(pot::Potential{T}, ν::Int, l::Int) where T
     _check_order(l)
     iszero(l) && return pot.ω * (ν + one(T)/2)
     (isodd(l) || last(_relative_degrees(pot, l)) < 0) && return zero(T)
-    return energy_coeffs(pot, ν, l)[l+1]
+    plan = _energy_plan(pot, ν, l)
+    return plan.unscale(last(_scaled_energies(plan, ν)), l)
 end
 
 # Minimum buffer size `(rows, cols)` for the iterative solver at quantum number
@@ -525,7 +526,7 @@ end
 # docs/moment-energies.md has the derivation and the choice of the scales.
 struct _EnergyPlan{S,F,G}
     N::Int
-    active::Vector{Int}     # perturbation indices n ≤ N with v_n ≠ 0
+    active::Vector{Int}     # perturbation indices that enter, see _active_up_to
     reachable::BitVector    # reachable[l+1]: l is a sum of active indices
     w::Vector{S}            # w_n for n in active
     q::S
@@ -537,7 +538,14 @@ function _EnergyPlan(pot::Potential, N::Int, active, w, q, level, unscale)
     reachable = BitVector(d >= 0 for d in _relative_degrees(pot, N))
     return _EnergyPlan(N, active, reachable, w, q, level, unscale)
 end
-_active_up_to(pot, N) = filter(<=(N), pot._active_orders)
+
+# Perturbation indices that can enter ε_l for even l ≤ N. Odd ones only enter in
+# pairs, so n also needs the smallest odd index as a partner within N.
+function _active_up_to(pot, N)
+    odd = filter(isodd, pot._active_orders)
+    partner = isempty(odd) ? 0 : first(odd)
+    return filter(n -> n + isodd(n) * partner <= N, pot._active_orders)
+end
 
 """
     _energy_plan(pot, ν, N)
@@ -568,29 +576,36 @@ function _energy_plan(pot::Potential{Rational{BigInt}}, ν::Int, N::Int)
     return _EnergyPlan(pot, N, active, w, big(1), ν -> 2 * (2big(ν) + 1), (e, l) -> ω * e / step^(l÷2))
 end
 
-# Floats: s and λ are powers of two, so scaling adds no rounding error unless a
+# Floats: s² and λs are powers of two, so scaling adds no rounding error unless a
 # value leaves the normal range. s² is about (N+2ν)/(2ω), because unscaled
-# moments grow like ((N+ν)/ω)^(p/2) and overflow long before ε_l does. λs is the
-# largest power of two with all |w_n| ≤ 1, so that weak couplings do not underflow.
+# moments grow like ((N+ν)/ω)^(p/2) and overflow long before ε_l does. λs is as
+# large as |w_n| ≤ 1 allows for every n, so that weak couplings do not underflow.
+# Types narrower than Float64 have too little range and are computed in Float64.
+_work_type(::Type{T}) where T = T
+_work_type(::Type{<:Union{Float16,Float32}}) = Float64
 function _energy_plan(pot::Potential{T}, ν::Int, N::Int) where T<:AbstractFloat
-    ω, v = pot.ω, pot.vcoeffs
+    S = _work_type(T)
+    ω, v = S(pot.ω), S.(pot.vcoeffs)
     active = _active_up_to(pot, N)
     a = exponent(v[1]) + 1
     c = ldexp(v[1], 1 - a)                                          # ω² = c·2^a
-    s = fld(exponent(N + 2 + 2.0ν) - exponent(ω) - 1, 2)            # log2 of s
-    μ = minimum(fld(a - exponent(v[n+1]) - 1, n) for n in active)     # log2 of λs
-    w = T[ldexp(v[n+1], μ*n - a - 1) / c for n in active]
-    level(ν) = (T(ν) + one(T)/2) * (2 * ldexp(ω, -a - 2s) / c)
+    h = exponent(N + 2 + 2.0ν) - exponent(ω) - 1                    # log2 of s²
+    μ = minimum(fld(a - exponent(v[n+1]) - 1, n) for n in active)   # log2 of λs
+    w = S[ldexp(v[n+1], μ*n - a - 1) / c for n in active]
+    level(ν) = (S(ν) + one(S)/2) * (2 * ldexp(ω, -a - h) / c)
     function unscale(e, l)
-        # The strongest coupling sets λ. If ε_l needs much weaker ones, their
-        # product Π w_n^k_n, Σ n·k_n = l, can underflow. Then some factor has
-        # |w_n|^(l/n) < floatmin.
-        abs(e) < floatmin(T) && any(abs(x)^(l/n) < floatmin(T) for (x, n) in zip(w, active)) &&
-            throw(ArgumentError("the couplings are too far apart to compute ε_$l in $T; " *
-                                "use BigFloat or Rational coefficients, or request fewer orders"))
-        return ldexp(2c * e, a + 2s - (μ - s) * l)
+        # The strongest coupling sets λ. If ε_l needs much weaker ones, it can
+        # underflow. A zero can also be exact. It counts as underflow if the
+        # product Π w_n^k_n, Σ n·k_n = l, can be below √floatmin, which leaves
+        # the other half of the exponent range to the moments. Some factor then
+        # has |w_n|^(l/n) < √floatmin.
+        if abs(e) < floatmin(S) && (!iszero(e) || any(abs(x)^(l/n) < sqrt(floatmin(S)) for (x, n) in zip(w, active)))
+            throw(ArgumentError("cannot compute ε_$l in $T: the terms of the potential are too far " *
+                                "apart in strength; use BigFloat or Rational coefficients"))
+        end
+        return T(ldexp(2c * e, a + h - μ*l + h*(l÷2)))
     end
-    return _EnergyPlan(pot, N, active, w, ldexp(1 / c, -a - 4s - 2), level, unscale)
+    return _EnergyPlan(pot, N, active, w, ldexp(1 / c, -a - 2h - 2), level, unscale)
 end
 
 # In-place BigInt operations; the kernel spends its time here. `_accumulator`
@@ -673,9 +688,10 @@ so its cost hardly depends on `ν`. Rational potentials give exact results.
 Floating-point results are far more accurate at high levels than energies from
 the wave function. Digits are still lost where the contributions of different
 couplings to ε_l cancel, and high orders overflow, the earlier the higher the
-level. Throws `ArgumentError` if the couplings differ by so many orders of
-magnitude that an energy underflows in the solver. To check a result, repeat it
-in `BigFloat` or with rational coefficients.
+level. Throws `ArgumentError` if the terms of the potential differ so much in
+strength that an energy may have underflowed in the solver. To check a result,
+repeat it in `BigFloat` or with rational coefficients. `Float32` and `Float16`
+potentials are computed in `Float64` and rounded at the end.
 
 # Example
 ```julia
