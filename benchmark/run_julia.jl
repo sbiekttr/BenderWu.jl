@@ -1,6 +1,7 @@
 #!/usr/bin/env julia
 # Times the Julia BenderWu implementation in exact-rational mode across the
-# shared benchmark matrix and writes results to benchmark/results_julia.json.
+# shared benchmark matrix and writes results to benchmark/results_julia.json, or
+# to results_julia_quick.json with --quick.
 #
 # Usage:
 #   julia --project=benchmark benchmark/run_julia.jl [--quick]
@@ -69,10 +70,12 @@ function main()
     )
 
     out = Dict("machine" => machine, "results" => results)
-    open(joinpath(@__DIR__, "results_julia.json"), "w") do io
+    # Quick runs must not replace the published results.
+    file = QUICK ? "results_julia_quick.json" : "results_julia.json"
+    open(joinpath(@__DIR__, file), "w") do io
         JSON3.pretty(io, out)
     end
-    println("Wrote ", joinpath("benchmark", "results_julia.json"))
+    println("Wrote ", joinpath("benchmark", file))
 end
 
 main()
