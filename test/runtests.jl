@@ -216,6 +216,26 @@ end
                         (Float32[0.5, 0.0, 1.0], 52), (Float16[0.5, 0.0, 1.0], 10)]
             @test close(energy_coeffs(Potential(vc), 0, N), exact(vc, 0, N))
         end
+        # Weak couplings, whose energies must not depend on the orders requested.
+        for (vc, N, Nmax) in [([0.5, 0.0, 1/128], 298, 510), ([0.5, 0.0, 1e-4], 200, 200),
+                              (Float32[0.5, 0.0, 1/128], 50, 80), ([0.5, 1e-8, 1e-3], 20, 60)]
+            @test close(energy_coeffs(Potential(vc), 0, Nmax)[1:N+1], exact(vc, 0, N))
+        end
+        # Couplings too far apart: ε₂ needs only the weak ones, alone or squared.
+        # An error rather than 0, and fill_Akl! leaves its buffers untouched.
+        for vc in ([0.5, 0.0, 1e-200, 0.0, 1e300], [0.5, 1e-100, 0.0, 0.0, 1e300])
+            p = Potential(vc)
+            @test_throws "too far apart" energy_coeffs(p, 0, 4)
+            Akl, ε = fill!.(initialize_Akl_eps(p, 0, 4), 7)
+            @test_throws "too far apart" fill_Akl!(Akl, ε, p, 0, 4)
+            @test all(==(7), Akl) && all(==(7), ε)
+            @test close(energy_coeffs(p, 0, 2), exact(vc, 0, 2))
+        end
+        # x⁵ cannot contribute up to order 3, so it must not affect the scale.
+        @test energy_coeffs(Potential([0.5, 0.0, 1e-200, 1e300]), 0, 3)[3] ≈ 7.5e-201
+        # Float16: m(m-1)(m-2) and 2ν+1 overflow, the energies do not.
+        @test ε_l(Potential([2 => Float16(32), 44 => Float16(1)]), 0, 42) ≈ prod(big.(1:2:43)) // big(16)^22 rtol = 0.01
+        @test ε_l(Potential(Float16[0.5, 0.0, 1/16384]), 20000, 2) ≈ 36622.925 rtol = 0.01
         # First-order energy 3v₄/(4ω²) = 3/4 at extreme frequencies.
         @test ε_l(Potential([5e239, 0.0, 1e240]), 0, 2) ≈ 0.75
         @test ε_l(Potential([5e-241, 0.0, 1e-240]), 0, 2) ≈ 0.75
@@ -228,6 +248,7 @@ end
         p = Potential([1.0, 0.3, 0.7])
         plan = invoke(BenderWu._energy_plan, Tuple{Potential, Int, Int}, p, 2, 12)
         @test plan.unscale(BenderWu._scaled_energies(plan, 2)[end], 12) ≈ ε_l(p, 2, 12) rtol = 1e-13
+        @test plan.level(typemax(Int)) ≈ 2.0^64 / p.ω   # 4e₀ = (2ν+1)/ω without integer overflow
     end
 
     @testset "A_kl stays finite where ε_l overflows" begin
