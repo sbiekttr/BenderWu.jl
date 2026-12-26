@@ -233,7 +233,7 @@ Start from exact values as well.
 | `epoly_taylor_derivatives(p)` | the derivatives of `p` at $\nu = 0$, with the `k`-th derivative in entry `k` |
 | `eigenstate_coeffs(pot, ν, N)` | the wave-function coefficients $A_{k,l}^{(\nu)}$ for $l \le N$ in `Akl[k+1, l+1]` |
 | `A_kl(pot, ν, k, l)` | a single wave-function coefficient $A_{k,l}^{(\nu)}$ |
-| `max_k(pot, ν, l)` | the largest $k$ for which $A_{k,l}^{(\nu)}$ can be nonzero |
+| `max_k(pot, ν, l)` | an upper bound on the $k$ for which $A_{k,l}^{(\nu)}$ is nonzero |
 
 Every function has a docstring with the details; type `?ε_l` in the REPL.
 

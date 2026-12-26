@@ -304,6 +304,12 @@ end
         @test ds isa Vector{Float64} && ds == [0.5]
         # Float64 results must not depend on the BigFloat working precision.
         @test setprecision(() -> epoly_taylor_derivatives([0.0, 0.1]), BigFloat, 24) == [0.1]
+        # 171! overflows Float64, but these derivatives do not.
+        @test all(iszero, epoly_taylor_derivatives(zeros(200)))
+        @test last(epoly_taylor_derivatives([zeros(171); 1e-300])) ≈ Float64(factorial(big(171)) * big"1e-300")
+        # Integer overflow throws instead of wrapping around.
+        @test epoly_taylor_derivatives([1, 2, 3]) == [2, 6]
+        @test_throws InexactError epoly_taylor_derivatives([zeros(Int, 20); 5])
         @test_throws ArgumentError epoly_taylor_derivatives(Float64[])
     end
 
@@ -375,6 +381,7 @@ end
         @test_throws ArgumentError fill_Akl!(Akl, ε_arr, pot, -1, 4)
         @test_throws ArgumentError fill_Akl!(Akl, ε_arr, pot, 1, -2)
         @test_throws ArgumentError fill_Akl!(Akl, view(Akl, 1, :), pot, 1, 4)
+        @test_throws ArgumentError fill_Akl!(Akl, pot.vcoeffs, pot, 1, 2)
         @test_throws ArgumentError fill_Akl!(Akl, Float32.(ε_arr), pot, 1, 4)
         @test_throws ArgumentError fill_Akl!(Float32.(Akl), ε_arr, pot, 1, 4)
         @test_throws ArgumentError fill_Akl!(Akl, ε_arr, Potential([1//2, 0//1, 1//1]), 1, 4)
