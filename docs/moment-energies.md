@@ -131,12 +131,15 @@ The code checks every remainder anyway and throws if one is nonzero.
 
 The moments grow much faster than the energies: in the unperturbed state, $\langle x^p \rangle$ is of order $((p+\nu)/\omega)^{p/2}$.
 Left unscaled, they overflow in cases where $\varepsilon_l$ is a moderate number.
-The solver takes $s^2$ close to $(N + 2 + 2\nu)/(2\omega)$, which compensates this growth, and the largest $\lambda s$ with all $|w_n| \le 1$.
-Both scales are powers of two, so the scaling itself adds no rounding error as long as the scaled numbers stay in the normal range.
+The solver takes $s^2$ close to $(N + 2 + 2\nu)/(2\omega)$, which compensates this growth, and $\lambda s$ as large as a simple bound for $|w_n| \le 1$ allows.
+Both $s^2$ and $\lambda s$ are powers of two, so the scaling itself adds no rounding error as long as the scaled numbers stay in the normal range.
+`Float32` and `Float16` have too little range for this and are computed in `Float64`.
 
-The strongest coupling determines $\lambda s$.
-If the couplings are very far apart, in `Float64` by hundreds of orders of magnitude, an energy that only involves the weak ones can underflow in scaled form.
+One coupling, the strongest in this sense, determines $\lambda s$.
+An energy that only involves much weaker ones can underflow in scaled form.
+In `Float64` this takes couplings hundreds of orders of magnitude apart, or very different powers of $x$ with large couplings.
 The solver then throws an `ArgumentError`.
+It accepts an energy that is exactly zero only if the couplings alone cannot explain the zero by underflow.
 
 Energies taken from the Bender-Wu recurrence lose all digits at high levels, because $\varepsilon_l$ is a small difference of large wave-function coefficients.
 The moment recurrence avoids this particular cancellation.
@@ -154,4 +157,5 @@ For $V = x^2/2 + x^3 + \tfrac52 x^4$, the cubic and the quartic term each contri
 `Float64` returns this correctly at $\nu = 1000$ and gives 0 at $\nu = 2^{30}$.
 Energies also overflow once they exceed the range of the number type.
 For $V = x^2/2 + x^4$ in `Float64`, that happens at order 282 for $\nu = 0$, 200 for $\nu = 100$ and 152 for $\nu = 1000$.
+At high levels and high orders, a scaled energy can overflow before the energy itself does, and the result is then `Inf` or `NaN`.
 Rational potentials have neither problem.
