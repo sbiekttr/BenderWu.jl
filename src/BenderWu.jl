@@ -488,7 +488,7 @@ function _fill_Akl!(Akl, ε, pot::Potential{Rational{BigInt}}, ν, plan)
     fill!(Akl, zero(eltype(Akl)))
     fill!(ε, zero(eltype(ε)))
     maxorder = length(plan.degrees) - 1
-    _fill_energies!(ε, pot, ν, maxorder)
+    copyto!(ε, energy_coeffs(pot, ν, maxorder))
     ω, v, degrees = pot.ω, pot.vcoeffs, plan.degrees
     columns = [BigInt[] for _ in 0:maxorder]
     dens = [big(1) for _ in 0:maxorder]
