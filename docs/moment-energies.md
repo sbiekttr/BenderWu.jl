@@ -26,6 +26,7 @@ $$
 $$
 
 with $\langle x^0 \rangle_l = \delta_{l0}$.
+Here and below, sums over $n$ run over $1 \le n \le l$, and terms whose prefactor vanishes are dropped, so no moment with a negative power appears.
 The Hellmann-Feynman theorem, $dE/dg = \langle \partial_g H \rangle$, closes the system:
 
 $$
@@ -38,7 +39,8 @@ This scheme for anharmonic oscillators is described in R. J. Swenson and S. H. D
 For $\varepsilon_l$ with $l \le N$, it is enough to know $\langle x^p \rangle_l$ for $p + l \le N + 2$.
 Eq. (4) needs $p + l' = l + 2$, and every moment on the right of Eq. (3) has the same or a smaller $p + l$ than the one on the left.
 Moments with odd $p + l$ vanish by parity.
-That leaves about $N^2/4$ cells with at most $N/2$ products each, so a solve takes $O(N^3)$ operations.
+That leaves about $N^2/4$ cells.
+Each needs at most $N/2$ products for the sum over $j$ and one per coupling for the sum over $n$, so a solve takes $O(N^3)$ operations.
 
 ## 2. Scaling
 
@@ -75,31 +77,47 @@ $$
 
 *Couplings.* For $t = 2$, $w_n = 2^{n-1} D^n v_n$. Otherwise $w_n = 2 (D^n v_n)\, a^{2n-2} b^2$. Both are integers for $n \ge 1$.
 
-*Energies.* Write the eigenfunction as $e^{-\omega x^2/2} P(x)$ and let $r = P'/P$.
+*Energies.* Write the eigenfunction as $e^{-\omega x^2/2} P(x)$ with $P = \sum_l g^l P_l$, where every $P_l$ is a polynomial in $x$ and $P_0$ has degree $\nu$.
+Let $r = P'/P$, expanded in $g$ and then at large $x$.
 The Schrödinger equation becomes the Riccati equation
 
 $$
 r' + r^2 - t x r = 2 \sum_n g^n v_n x^{n+2} - t\nu - 2 \sum_{l \ge 1} \varepsilon_l g^l. \tag{9}
 $$
 
-Order by order, $r = \sum_l g^l r_l$ with $r_l = \sum_{j \ge 0} c_{l,j}\, x^{l+1-2j}$.
-The powers follow from parity and from the leading behaviour at large $x$.
-Moreover $r_0 = P_0'/P_0 = \nu/x + O(x^{-3})$, and $r_l$ for $l \ge 1$ is a derivative of a Laurent series, so it has no $x^{-1}$ term.
-In terms of $\tilde c_{l,j} = C^l t^{l-1+j} c_{l,j}$, the coefficients of Eq. (9) read
+Order by order, $r = \sum_l g^l r_l$ with $r_l = \sum_{j \ge 0} c_{l,j}\, x^{l+1-2j}$, for two reasons.
+
+- *Parity.* The symmetry $g \to -g$, $x \to -x$ of $H(g)$ gives $r_l(-x) = (-1)^{l+1} r_l(x)$, so the powers decrease in steps of two.
+- *Leading power.* For $l = 0$, $r_0 = P_0'/P_0 = \nu/x + O(x^{-3})$. Let $l \ge 1$ and assume the claim for all lower orders. If $r_l$ started at $x^d$ with $d > l+1$, then $-t x r_l$ would contribute a term $x^{d+1}$ at order $g^l$ of Eq. (9). Nothing can cancel it: $r_l'$ and $2 r_0 r_l$ start at $x^{d-1}$ or lower, and the products of lower orders and the right-hand side at $x^{l+2}$ or lower.
+
+For $l \ge 1$, $r_l$ has no $x^{-1}$ term.
+To see this, expand
 
 $$
-\tilde c_{l,j} = (l+3-2j)\, \tilde c_{l,j-1} + \sum_{l'+l''=l}\ \sum_{j'+j''=j} \tilde c_{l',j'}\, \tilde c_{l'',j''} - w_l\, \delta_{j,0}, \tag{10}
+r = \partial_x \log P = \frac{P_0'}{P_0} + \partial_x \log\Bigl(1 + \sum_{l \ge 1} g^l \frac{P_l}{P_0}\Bigr). \tag{10}
 $$
 
-with $\tilde c_{0,0} = 0$ and $\tilde c_{0,1} = \nu$.
-At $j = (l+2)/2$, the $x^{-1}$ term, the left-hand side vanishes instead, and minus the right-hand side equals $2 C^l t^{(3l-2)/2} \varepsilon_l = e_l$.
-Eq. (10) contains no division, so by induction every $\tilde c_{l,j}$ and every $e_l$ is a polynomial in $\nu$ and the $w_n$ with integer coefficients.
+The coefficient of $g^l$ in the last logarithm is a polynomial in the ratios $P_j/P_0$ with $j \le l$.
+Each ratio is a Laurent series in $1/x$, so $r_l$ is the derivative of a Laurent series, and such a derivative has no $x^{-1}$ term.
+
+In terms of $\tilde c_{l,j} = C^l t^{l-1+j} c_{l,j}$, with $\tilde c_{l,-1} = 0$, the coefficients of Eq. (9) read
+
+$$
+\tilde c_{l,j} = (l+3-2j)\, \tilde c_{l,j-1} + \sum_{l'+l''=l}\ \sum_{j'+j''=j} \tilde c_{l',j'}\, \tilde c_{l'',j''} - w_l\, \delta_{j,0}. \tag{11}
+$$
+
+The two cells $\tilde c_{0,0} = 0$ and $\tilde c_{0,1} = \nu$ are the starting values, and Eq. (11) gives all others.
+Because $\tilde c_{0,0} = 0$, its right-hand side does not contain $\tilde c_{l,j}$ itself.
+The exception is the $x^{-1}$ term, $j = (l+2)/2$ for even $l \ge 2$.
+There $\tilde c_{l,j} = 0$, and Eq. (9) has the additional term $-2\varepsilon_l$, so minus the right-hand side of Eq. (11) equals $2 C^l t^{(3l-2)/2} \varepsilon_l = e_l$.
+Eq. (11) contains no division, so by induction every $\tilde c_{l,j}$ and every $e_l$ with $l \ge 1$ is a polynomial in $\nu$ and the $w_n$ with integer coefficients.
 
 *Moments.* Treat all $w_n$ as independent variables, including those that are zero in the given potential.
-The Hellmann-Feynman theorem for the coupling $v_n$ gives $\langle x^{n+2} \rangle_l = \partial \varepsilon_{l+n} / \partial v_n$, which in scaled variables is
+The Hellmann-Feynman theorem for the coupling $v_n$ gives $\langle x^{n+2} \rangle_l = \partial \varepsilon_{l+n} / \partial v_n$.
+With $C$ and $t$ held fixed, this reads in scaled variables
 
 $$
-M_{n+2,l} = \frac{\partial e_{l+n}}{\partial w_n}, \qquad n \ge 1. \tag{11}
+M_{n+2,l} = \frac{\partial e_{l+n}}{\partial w_n}, \qquad n \ge 1. \tag{12}
 $$
 
 The derivative of a polynomial with integer coefficients has integer coefficients, so $M_{p,l}$ is an integer for $p \ge 3$.
@@ -113,11 +131,15 @@ The code checks every remainder anyway and throws if one is nonzero.
 
 The moments grow much faster than the energies: in the unperturbed state, $\langle x^p \rangle$ is of order $((p+\nu)/\omega)^{p/2}$.
 Left unscaled, they overflow in cases where $\varepsilon_l$ is a moderate number.
-The solver takes $s^2$ close to $(N + 2 + 2\nu)/(2\omega)$, which keeps the moments near one, and $\lambda s$ small enough that $|w_n| \le 1$.
-Both scales are powers of two, so the scaling itself adds no rounding error.
+The solver takes $s^2$ close to $(N + 2 + 2\nu)/(2\omega)$, which compensates this growth, and the largest $\lambda s$ with all $|w_n| \le 1$.
+Both scales are powers of two, so the scaling itself adds no rounding error as long as the scaled numbers stay in the normal range.
 
-Energies taken from the Bender-Wu recurrence lose all digits at high levels, although the wave-function coefficients themselves stay accurate: $\varepsilon_l$ is a small difference of large terms.
-The moment recurrence does not show this loss.
+The strongest coupling determines $\lambda s$.
+If the couplings are very far apart, in `Float64` by hundreds of orders of magnitude, an energy that only involves the weak ones can underflow in scaled form.
+The solver then throws an `ArgumentError`.
+
+Energies taken from the Bender-Wu recurrence lose all digits at high levels, because $\varepsilon_l$ is a small difference of large wave-function coefficients.
+The moment recurrence avoids this particular cancellation.
 For $V = x^2/2 + x^3 + x^4$ in `Float64`, the worst relative error over orders up to 20 is:
 
 | $\nu$ | Bender-Wu | moments |
@@ -126,3 +148,10 @@ For $V = x^2/2 + x^3 + x^4$ in `Float64`, the worst relative error over orders u
 | 10 | 2e-5 | 4e-16 |
 | 30 | 3e9 | 5e-16 |
 | 1000 | 1e84 | 6e-16 |
+
+Other cancellations remain.
+For $V = x^2/2 + x^3 + \tfrac52 x^4$, the cubic and the quartic term each contribute an amount of order $\nu^2$ to $\varepsilon_2$, but the sum is $\tfrac12$ at every level.
+`Float64` returns this correctly at $\nu = 1000$ and gives 0 at $\nu = 2^{30}$.
+Energies also overflow once they exceed the range of the number type.
+For $V = x^2/2 + x^4$ in `Float64`, that happens at order 282 for $\nu = 0$, 200 for $\nu = 100$ and 152 for $\nu = 1000$.
+Rational potentials have neither problem.

@@ -4,7 +4,7 @@
 [![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)](Project.toml)
 
 BenderWu.jl computes perturbation series for the energy levels and wave functions of one-dimensional quantum systems with polynomial potentials.
-It solves recursion relations order by order, so the first 100 energy corrections of the anharmonic oscillator take less than a millisecond in exact rational arithmetic.
+It solves recursion relations order by order. The ground-state energy of the quartic anharmonic oscillator up to order $g^{100}$ takes less than a millisecond in exact rational arithmetic.
 You can also work in `Float64`, or in `BigFloat` at any precision.
 
 ```julia
@@ -102,7 +102,7 @@ The coefficient type decides the arithmetic.
 |---|---|---|---|
 | `Rational`, e.g. `1//2` | exact | exact coefficients at any order | $2 c_2$ must be the square of a rational, so that $\omega$ is rational |
 | `BigFloat` | any precision you set | high orders when $\omega$ is irrational | build the potential inside `setprecision`, see [Precision](#precision) |
-| `Float64` | double precision | energies at any level, up to overflow near order 280 for the quartic | polynomial fits in $\nu$ lose accuracy with order, see [below](#energy-as-a-polynomial-in-ν) |
+| `Float64` | double precision | fast energies, also at excited levels | high orders overflow, for the quartic at order 282 for $\nu = 0$ and 152 for $\nu = 1000$; polynomial fits in $\nu$ lose accuracy with order, see [below](#energy-as-a-polynomial-in-ν) |
 
 Integer coefficients become `Float64`.
 `Rational{Int}` becomes `Rational{BigInt}`, so high orders cannot overflow.
@@ -134,7 +134,7 @@ pot = Potential([2 => 1//2, 4 => 1//1])
 ```
 
 The energies come from recurrences for the moments $\langle x^p \rangle$, not from the wave function, so high levels cost little more than the ground state.
-[docs/moment-energies.md](docs/moment-energies.md) has the derivation.
+[docs/moment-energies.md](docs/moment-energies.md) has the derivation and the limits of floating-point accuracy.
 
 If you need the wave-function coefficients as well, `fill_Akl!` writes both into preallocated arrays:
 
