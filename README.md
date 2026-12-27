@@ -242,9 +242,9 @@ Every function has a docstring with the details; type `?ε_l` in the REPL.
 
 ## Performance
 
-In exact rational arithmetic and up to order 50, BenderWu.jl v1.3.0 is between 15 and 800 times faster than the reference Mathematica package `BenderWu.m`, depending on the potential and the order.
-The quartic ground state to order 50 takes 3 ms in v1.3.0 and 105 ms in Mathematica.
-Later versions compute energies faster; the comparison has not been rerun yet.
+In exact rational arithmetic and up to order 50, BenderWu.jl computes energies between 350 and 1900 times faster than the reference Mathematica package `BenderWu.m`, depending on the potential and the order.
+The quartic ground state to order 50 takes 0.13 ms, compared with 110 ms in Mathematica.
+This holds for versions after v1.3.0, which was 15 to 800 times faster than Mathematica.
 [BENCHMARKS.md](BENCHMARKS.md) has the full comparison, and [benchmark/README.md](benchmark/README.md) explains how to rerun it.
 
 ## References

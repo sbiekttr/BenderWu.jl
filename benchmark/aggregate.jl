@@ -140,7 +140,7 @@ function plot_per_potential(rows)
                    ylabel = "median time (ms)",
                    yscale = :log10,
                    title  = "$pot — exact rational arithmetic",
-                   legend = :topleft,
+                   legend = :right,
                    size   = (700, 450))
         for ν in nus
             rs = sort(filter(r -> r.nu == ν, sub), by = r -> r.N)
@@ -162,7 +162,7 @@ function plot_speedup(rows)
                ylabel = "Mathematica / Julia (median time ratio)",
                yscale = :log10,
                title  = "Speedup factor — exact rational arithmetic",
-               legend = :topright,
+               legend = :right,
                size   = (800, 500))
     for pot in potential_names(rows)
         rs = sort(filter(r -> r.potential == pot && r.nu == 0, rows),
