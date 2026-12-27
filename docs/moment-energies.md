@@ -1,6 +1,6 @@
 # Energies from moments
 
-This note derives the recurrence behind `ε_l`, `energy_coeffs` and `find_epoly`, and proves that it runs in exact integer arithmetic for rational potentials.
+This note derives the recurrence behind `ε_l`, `energy_coeffs`, `find_epoly` and `energy_polynomials`, and proves that it runs in exact integer arithmetic for rational potentials.
 The implementation is `_energy_plan` and `_scaled_energies` in [`src/BenderWu.jl`](../src/BenderWu.jl).
 
 ## 1. Recurrence

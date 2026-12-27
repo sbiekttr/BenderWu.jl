@@ -339,6 +339,7 @@ end
         @test_throws ArgumentError max_k(pot, 0, -2)
         @test_throws ArgumentError find_epoly(pot, -1)
         @test_throws ArgumentError find_epoly(pot, -2)
+        @test_throws ArgumentError energy_polynomials(pot, -1)
         @test_throws ArgumentError initialize_Akl_eps(pot, -1, 4)
     end
 
@@ -377,6 +378,42 @@ end
         end
         @test_throws ArgumentError evaluate_epoly(0, Float64[])
         @test (@test_deprecated find_epoly(2, pot)) == find_epoly(pot, 2)
+    end
+
+    @testset "energy_polynomials matches find_epoly at every order" begin
+        # Harmonic, quartic, cubic+quartic with ω ≠ 1, quintic (first even order
+        # is 6), sextic+octic. The odd maxorder ends on a vanishing order.
+        for vc in ([9//8], [1//2, 0//1, 1//1], [9//8, 1//3, -2//7], [1//2, 0//1, 0//1, 1//1],
+                   [1//2, 0//1, 0//1, 0//1, 1//1, 0//1, 1//1]), threaded in (false, true)
+            p = Potential(vc)
+            epolys = energy_polynomials(p, 21; threaded)
+            @test epolys isa Vector{Vector{Rational{BigInt}}}
+            @test epolys == [find_epoly(p, l) for l in 0:21]
+        end
+        @test energy_polynomials(pot, 0) == [[0.5, 1.0]]
+        # Floats: the scales of the solver depend on maxorder, but they are powers
+        # of two, so the results are identical. In the first case, orders near
+        # maxorder overflow, which must not affect the lower ones.
+        for (vc, N, orders) in [([0.5, 1.0, 1.0], 300, 0:6:96), ([0.5, 1e-8, 1e-3], 120, 0:6:120),
+                                (Float32[0.5, 0.0, 1/128], 80, 0:6:36)]
+            p = Potential(vc)
+            epolys = energy_polynomials(p, N)
+            @test all(epolys[l+1] == find_epoly(p, l) for l in orders)
+        end
+        setprecision(BigFloat, 128) do
+            setrounding(BigFloat, RoundDown) do
+                p = Potential(BigFloat.([1//2, 1, 1]))
+                @test energy_polynomials(p, 14; threaded=true) == [find_epoly(p, l) for l in 0:14]
+            end
+        end
+        # Couplings too far apart for order 4, but not for order 2: one warning
+        # for all levels, and accurate results for both.
+        p = Potential([0.5, 0.0, 1e-200, 0.0, 1e300])
+        exact = energy_polynomials(Potential(Rational{BigInt}.(p.vcoeffs)), 4)
+        for threaded in (false, true)
+            epolys = @test_logs (:warn, r"too far apart") energy_polynomials(p, 4; threaded)
+            @test all(isapprox.(epolys, exact; rtol = 1e-14))
+        end
     end
 
     @testset "Threaded polynomial sampling" begin
@@ -439,6 +476,7 @@ end
             @test_throws ArgumentError eigenstate_coeffs(pot_64, 0, 4)
             @test_throws ArgumentError find_epoly(pot_64, 4)
             @test_throws ArgumentError find_epoly(pot_64, 3)
+            @test_throws ArgumentError energy_polynomials(pot_64, 0)
             @test precision(ε_l(Potential(BigFloat.([0.5, 0.0, 1.0])), 0, 4)) == 256
             # Fixed-precision types have no context to bind to.
             @test ε_l(pot, 0, 2) == 3/4

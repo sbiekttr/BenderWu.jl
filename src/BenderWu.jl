@@ -6,7 +6,7 @@ module BenderWu
 export Potential, clear_cache!
 export max_k, A_kl, ε_l
 export initialize_Akl_eps, fill_Akl!, eigenstate_coeffs, energy_coeffs
-export find_epoly, epoly_taylor_derivatives, evaluate_epoly
+export find_epoly, energy_polynomials, epoly_taylor_derivatives, evaluate_epoly
 
 """
     Potential(vcoeffs)
@@ -828,7 +828,8 @@ Returns a zero vector for odd orders and for even orders that cannot be
 formed from the potential's active perturbation indices.
 Throws `ArgumentError` for negative `order`.
 The element type matches `eltype(pot.vcoeffs)`; see Accuracy below before
-using floating-point potentials at high order.
+using floating-point potentials at high order. For many orders, call
+[`energy_polynomials`](@ref) once.
 
 # Accuracy
 Recovering monomial coefficients becomes ill-conditioned as the order
@@ -852,32 +853,101 @@ epoly = find_epoly(pot, 2)          # first correction for quartic oscillator
 evaluate_epoly(3, epoly)            # energy correction at ν = 3
 ```
 """
-function find_epoly(pot::Potential{T}, order::Int; threaded::Bool=false) where T
+function find_epoly(pot::Potential, order::Int; threaded::Bool=false)
     _check_order(order)
     _check_context(pot)
-    degree = order ÷ 2 + 1
-    order == 0 && return T[pot.ω * (one(T)/2), pot.ω]
-    isodd(order) && return zeros(T, degree+1)
-    last(_relative_degrees(pot, order)) < 0 && return zeros(T, degree+1)
+    return only(_epolys(pot, order:order, threaded))
+end
 
+"""
+    energy_polynomials(pot, maxorder; threaded=false)
+
+Return the energy polynomials ε^(l)(ν) for l = 0, …, `maxorder` as a vector of
+coefficient vectors. Entry `l+1` equals [`find_epoly`](@ref)`(pot, l)`, including
+the zero vectors for odd orders and orders that cannot be formed.
+
+Each level is solved once for all orders, so this is much faster than calling
+`find_epoly` per order. Pass `threaded=true` to sample levels concurrently, up to
+the number of Julia threads. Throws `ArgumentError` for negative `maxorder`.
+
+Rational potentials give exact results. For floating-point potentials, the
+accuracy notes of [`find_epoly`](@ref) apply to each order. If the terms of the
+potential are too far apart in strength for one of the orders, the solver
+switches to `BigFloat` with one warning, or throws for a `BigFloat` potential, as
+in [`energy_coeffs`](@ref). Lower orders can then differ from `find_epoly` in the
+last digits.
+
+# Example
+```julia
+pot    = Potential([1//2, 0//1, 1//1])   # V = x²/2 + x⁴
+epolys = energy_polynomials(pot, 4)
+epolys[3]                                # ε₂(ν): Rational{BigInt}[3//4, 3//2, 3//2]
+```
+"""
+function energy_polynomials(pot::Potential, maxorder::Int; threaded::Bool=false)
+    _check_order(maxorder)
+    _check_context(pot)
+    return _epolys(pot, 0:maxorder, threaded)
+end
+
+# Energy polynomials for each order in the range `orders`. All of them share one
+# solve per level, up to the highest order that does not vanish.
+function _epolys(pot::Potential{T}, orders, threaded) where T
+    epolys = [zeros(T, l ÷ 2 + 2) for l in orders]
+    iszero(first(orders)) && (epolys[1] = T[pot.ω * (one(T)/2), pot.ω])
+    degrees = _relative_degrees(pot, last(orders))
+    nonzero = [l for l in orders if l > 0 && iseven(l) && degrees[l+1] >= 0]
+    isempty(nonzero) && return epolys
+
+    n = _top_level(last(nonzero)) + 1
+    samples = Matrix{T}(undef, n, length(nonzero))      # ε_l(ν) in [ν+1, i], l = nonzero[i]
+    plan = _energy_plan(pot, n-1, last(nonzero))
+    in_bigfloat = fill(false, n)
+    workers = threaded ? min(n, Threads.nthreads()) : 1
+    if workers == 1
+        _sample_energies!(samples, in_bigfloat, pot, plan, nonzero, 0:n-1)
+    else
+        @sync for worker in 1:workers
+            Threads.@spawn _sample_energies!(samples, in_bigfloat, pot, plan, nonzero, worker-1:workers:n-1)
+        end
+    end
+    any(in_bigfloat) && _warn_bigfloat(T)
+    for (i, l) in enumerate(nonzero)
+        epolys[l-first(orders)+1] = _interpolate_epoly(samples[1:_top_level(l)+1, i], l ÷ 2 + 1)
+    end
+    return epolys
+end
+
+# Highest level that `_interpolate_epoly` needs for even order l: half the degree
+# l/2+1 of the polynomial, rounded down.
+_top_level(l) = (l ÷ 2 + 1) ÷ 2
+
+# Fill in the energies at `levels`, for each order only as far as _top_level.
+function _sample_energies!(samples, in_bigfloat, pot::Potential, plan, orders, levels)
+    # Verify that a spawned worker sees the caller's BigFloat context.
+    _check_context(pot)
+    for ν in levels
+        first_needed = findfirst(l -> _top_level(l) >= ν, orders)
+        needed = first_needed:length(orders)
+        samples[ν+1, needed], in_bigfloat[ν+1] = _energies(pot, plan, ν, @view orders[needed])
+    end
+    return nothing
+end
+
+# Coefficients of the energy polynomial of the given degree from its values `dd`
+# at ν = 0, 1, …, degree÷2. Overwrites `dd`.
+function _interpolate_epoly(dd::Vector{T}, degree) where T
     # The oscillator automorphism a ↦ i a†, a† ↦ i a sends H(g) to
     # -H(ig) and the number operator N to -N-1. Thus ε_l(-ν-1) =
     # (-1)^(l/2+1) ε_l(ν). Interpolate the even part in z = ν(ν+1).
     odd = isodd(degree)
-    n = degree ÷ 2 + 1
-    dd = Vector{T}(undef, n)
+    n = length(dd)
     half = one(T)/2
-    plan = _energy_plan(pot, n-1, order)
-    in_bigfloat = fill(false, n)
-    workers = threaded ? min(n, Threads.nthreads()) : 1
-    if workers == 1
-        _sample_epoly!(dd, in_bigfloat, pot, plan, odd, half, 0:n-1)
-    else
-        @sync for worker in 1:workers
-            Threads.@spawn _sample_epoly!(dd, in_bigfloat, pot, plan, odd, half, worker-1:workers:n-1)
+    if odd
+        for i in 1:n
+            dd[i] /= i - 1 + half
         end
     end
-    any(in_bigfloat) && _warn_bigfloat(T)
 
     # z_i - z_(i-k) = k(2i-k+1) for zero-based nodes i.
     for k = 1:n-1, i = n:-1:k+1
@@ -907,17 +977,6 @@ function find_epoly(pot::Potential{T}, order::Int; threaded::Bool=false) where T
         end
     end
     return coeffs
-end
-
-function _sample_epoly!(dd, in_bigfloat, pot::Potential, plan, odd, half, levels)
-    # Verify that a spawned worker sees the caller's BigFloat context.
-    _check_context(pot)
-    for ν in levels
-        corrections, in_bigfloat[ν+1] = _energies(pot, plan, ν, plan.N:plan.N)
-        ε = only(corrections)
-        dd[ν+1] = odd ? ε / (ν + half) : ε
-    end
-    return nothing
 end
 
 # Before v1.2 the order came first. Keep that form working until the next major release.
