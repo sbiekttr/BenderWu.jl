@@ -269,6 +269,8 @@ perturbation order `l`.
 Odd orders vanish identically. Order l=0 returns the unperturbed harmonic
 energy ω·(ν + 1/2), where ω = √(2·vcoeffs[1]). Each call solves the
 recurrence through order `l`. Throws `ArgumentError` for negative `ν` or `l`.
+Couplings too far apart in strength for the element type are handled as in
+[`energy_coeffs`](@ref).
 
 # `l` is the BW recursion index, not the physical perturbation order
 
@@ -302,7 +304,9 @@ function ε_l(pot::Potential{T}, ν::Int, l::Int) where T
     _check_order(l)
     iszero(l) && return pot.ω * (ν + one(T)/2)
     (isodd(l) || last(_relative_degrees(pot, l)) < 0) && return zero(T)
-    return energy_coeffs(pot, ν, l)[l+1]
+    ε, in_bigfloat = _energies(pot, _energy_plan(pot, ν, l), ν, l:l)
+    in_bigfloat && _warn_bigfloat(T)
+    return only(ε)
 end
 
 # Minimum buffer size `(rows, cols)` for the iterative solver at quantum number
@@ -342,11 +346,15 @@ end
 Fill pre-allocated arrays `Akl` and `ε` in-place with wave function coefficients
 and energy corrections up to perturbation order `maxorder` for quantum number `ν`.
 
-Each order `l` is computed in three steps:
+Each order `l` of `Akl` is computed in three steps:
 
 1. Compute `Akl[k, l]` for k > ν (descending from K_l^(ν))
 2. Compute `ε[l]` from the boundary condition at k = ν
 3. Compute `Akl[k, l]` for k < ν (descending from ν−1)
+
+In floating point, `ε` is then overwritten with the more accurate result of
+[`energy_coeffs`](@ref). In exact arithmetic the two are equal. The entries of
+`Akl` overflow at high levels.
 
 Use `initialize_Akl_eps` to allocate arrays of the correct size. Buffers may
 be reused across levels, potentials and orders as long as they are at least as
@@ -357,8 +365,9 @@ must have element type `eltype(pot.vcoeffs)` and must not share storage with
 each other (e.g. `ε = view(Akl, 1, :)`) or with `pot.vcoeffs`.
 
 Throws `ArgumentError` for negative `ν` or `maxorder`, non-one-based axes, a
-mismatched element type or overlapping buffers, and `DimensionMismatch` for
-undersized buffers, all before writing anything.
+mismatched element type, overlapping buffers or couplings too far apart (see
+[`energy_coeffs`](@ref)), and `DimensionMismatch` for undersized buffers, all
+before writing anything.
 
 Cells that vanish identically are skipped and left zero:
 
@@ -391,7 +400,18 @@ function fill_Akl!(Akl::AbstractMatrix, ε::AbstractVector, pot::Potential, ν::
     (Base.mightalias(Akl, pot.vcoeffs) || Base.mightalias(ε, pot.vcoeffs)) &&
         throw(ArgumentError("Akl and ε must not share storage with the potential's coefficients"))
 
-    return _fill_Akl!(Akl, ε, pot, ν, _iterative_plan(_relative_degrees(pot, maxorder)))
+    plan = _iterative_plan(_relative_degrees(pot, maxorder))
+    if T <: Rational
+        _fill_Akl!(Akl, ε, pot, ν, plan)
+    else
+        # The ε of the wave-function recurrence cancels badly in floating point
+        # at high ν. Return the energies from the moments, which can throw for
+        # BigFloat and therefore come first.
+        energies = energy_coeffs(pot, ν, maxorder)
+        _fill_Akl!(Akl, ε, pot, ν, plan)
+        copyto!(ε, energies)
+    end
+    return nothing
 end
 
 # Precomputed loop bounds for `_fill_Akl!`, from the degrees of `_relative_degrees`.
@@ -490,7 +510,191 @@ Akl = eigenstate_coeffs(pot, 0, 4)    # ground state, up to BW order 4
 Akl[1, 1] == 1.0                       # unperturbed ground state coefficient
 ```
 """
-eigenstate_coeffs(pot::Potential, ν::Int, l::Int) = first(_solve(pot, ν, l))
+function eigenstate_coeffs(pot::Potential, ν::Int, l::Int)
+    rows, cols = _buffer_size(pot, ν, l)
+    _check_context(pot)
+    # Uninitialised, because `_fill_Akl!` clears the buffers before reading.
+    T = eltype(pot.vcoeffs)
+    Akl, ε = Matrix{T}(undef, rows, cols), Vector{T}(undef, cols)
+    _fill_Akl!(Akl, ε, pot, ν, _iterative_plan(_relative_degrees(pot, l)))
+    return Akl
+end
+
+# Energies without wave functions. The hypervirial theorem relates the moments
+# ⟨x^p⟩_l (the coefficient of g^l in ⟨x^p⟩) of one level to each other, and the
+# Hellmann-Feynman theorem gives ε_l from them. In the scaled variables
+#   ⟨x^p⟩_l = s^p λ^(-l) M(p, l),   ε_l = 2ω²s² λ^(-l) e_l,
+# with w_n = v_n (λs)^n / (2ω²), v_n = vcoeffs[n+1] and q = 1/(4ω²s⁴), they read
+#   (m+1)·M(m+1, l) = 4m Σ_j e_j·M(m-1, l-j) + q·m(m-1)(m-2)·M(m-3, l)
+#                     - 2 Σ_n (2m+n+2)·w_n·M(m+n+1, l-n),
+#   l·e_l = Σ_n n·w_n·M(n+2, l-n),   M(0, l) = δ_{l0}.
+# The level ν enters only through e_0 = (ν+1/2)/(2ωs²).
+# docs/moment-energies.md has the derivation and the choice of the scales.
+struct _EnergyPlan{S,F,G}
+    N::Int
+    active::Vector{Int}     # perturbation indices that enter, see _active_up_to
+    reachable::BitVector    # reachable[l+1]: l is a sum of active indices
+    w::Vector{S}            # w_n for n in active
+    q::S
+    level::F                # ν ↦ 4e_0
+    unscale::G              # (e_l, l) ↦ ε_l
+end
+
+function _EnergyPlan(pot::Potential, N::Int, active, w, q, level, unscale)
+    reachable = BitVector(d >= 0 for d in _relative_degrees(pot, N))
+    return _EnergyPlan(N, active, reachable, w, q, level, unscale)
+end
+
+# Perturbation indices that can enter ε_l for even l ≤ N. Odd ones only enter in
+# pairs, so n also needs the smallest odd index as a partner within N.
+function _active_up_to(pot, N)
+    odd = filter(isodd, pot._active_orders)
+    partner = isempty(odd) ? 0 : first(odd)
+    return filter(n -> n + isodd(n) * partner <= N, pot._active_orders)
+end
+
+"""
+    _energy_plan(pot, ν, N)
+
+Scales and couplings of the moment recurrence for orders up to `N` and levels up
+to `ν`, for a potential with at least one perturbation index ≤ `N`. The generic
+method leaves the recurrence unscaled (s = λ = 1).
+"""
+function _energy_plan(pot::Potential{T}, ν::Int, N::Int) where T
+    ω, v = pot.ω, pot.vcoeffs
+    active = _active_up_to(pot, N)
+    U = 4 * v[1]            # 2ω²
+    w = T[v[n+1] / U for n in active]
+    return _EnergyPlan(pot, N, active, w, 1 / (2U), ν -> 2ω * (2T(ν) + one(T)) / U, (e, l) -> U * e)
+end
+
+# Rational potentials: s² = 1/(2ω) and λ = C·(2ω)^(3/2) make q = 1 and every w_n,
+# M(p, l) and e_l an integer, so the kernel runs on BigInt and its divisions are
+# exact. (e_0 is a half-integer, but only 4e_0 enters.)
+function _energy_plan(pot::Potential{Rational{BigInt}}, ν::Int, N::Int)
+    ω, v = pot.ω, pot.vcoeffs
+    active = _active_up_to(pot, N)
+    t = 2ω
+    D = foldl(lcm, (denominator(v[n+1]) for n in active); init=big(1))
+    C = t == 2 ? D : D * numerator(t) * denominator(t)
+    w = BigInt[2 * v[n+1] * C^n * t^(n-2) for n in active]
+    step = C^2 * t^3
+    return _EnergyPlan(pot, N, active, w, big(1), ν -> 2 * (2big(ν) + 1), (e, l) -> ω * e / step^(l÷2))
+end
+
+# Floats: s² and λs are powers of two, so scaling adds no rounding error unless a
+# value leaves the normal range. s² is about (N+2ν)/(2ω), because unscaled
+# moments grow like ((N+ν)/ω)^(p/2) and overflow long before ε_l does. λs is as
+# large as |w_n| ≤ 1 allows for every n, so that weak couplings do not underflow.
+# Types narrower than Float64 have too little range and are computed in Float64.
+_work_type(::Type{T}) where T = T
+_work_type(::Type{<:Union{Float16,Float32}}) = Float64
+function _energy_plan(pot::Potential{T}, ν::Int, N::Int) where T<:AbstractFloat
+    S = _work_type(T)
+    ω, v = S(pot.ω), S.(pot.vcoeffs)
+    active = _active_up_to(pot, N)
+    a = exponent(v[1]) + 1
+    c = ldexp(v[1], 1 - a)                                          # ω² = c·2^a
+    h = exponent(N + 2 + 2.0ν) - exponent(ω) - 1                    # log2 of s²
+    μ = minimum(fld(a - exponent(v[n+1]) - 1, n) for n in active)   # log2 of λs
+    w = S[ldexp(v[n+1], μ*n - a - 1) / c for n in active]
+    level(ν) = (S(ν) + one(S)/2) * (2 * ldexp(ω, -a - h) / c)
+    unscale(e, l) = T(ldexp(2c * e, a + h - μ*l + h*(l÷2)))
+    return _EnergyPlan(pot, N, active, w, ldexp(1 / c, -a - 2h - 2), level, unscale)
+end
+
+# In-place BigInt operations; the kernel spends its time here. `_accumulator`
+# returns a fresh BigInt, so computed entries of M and e never share storage.
+_accumulator(::Type{T}) where T = zero(T)
+_accumulator(::Type{BigInt}) = BigInt()
+_muladd!(s, a, b) = muladd(a, b, s)
+function _muladd!(s::BigInt, a::BigInt, b::BigInt)
+    ccall((:__gmpz_addmul, Base.GMP.libgmp), Cvoid, (Ref{BigInt}, Ref{BigInt}, Ref{BigInt}), s, a, b)
+    return s
+end
+_mul!(s, a) = s * a
+_mul!(s::BigInt, a::BigInt) = Base.GMP.MPZ.mul!(s, a)
+_divexact!(s, d::Int) = s / d
+function _divexact!(s::BigInt, d::Int)
+    r = ccall((:__gmpz_tdiv_q_ui, Base.GMP.libgmp), Culong, (Ref{BigInt}, Ref{BigInt}, Culong), s, s, d)
+    iszero(r) || error("internal: inexact division in the moment recurrence")
+    return s
+end
+
+# e_l for l = 0:N in entry l+1, from the recurrences above. Entry 1 stays zero.
+# ε_N needs only the moments with p + l ≤ N + 2, and those need no others.
+# M(p, l) vanishes unless p + l is even and l is reachable.
+function _scaled_energies(plan::_EnergyPlan{S}, ν::Int) where S
+    (; N, active, reachable, w, q) = plan
+    e = fill(zero(S), N+1)
+    M = fill(zero(S), N+1, N+3)     # M[l+1, p+1]
+    M[1, 1] = one(S)
+    energy_orders = [l for l in 2:2:N if reachable[l+1]]
+    # Coefficients at m = 1:N+1. Multiplying by q first keeps m(m-1)(m-2) from
+    # overflowing, both in Int and in Float16.
+    e0 = plan.level(ν)
+    conv = [S(4m) for m in 1:N+1]
+    diag = [m * e0 for m in 1:N+1]
+    kinetic = [q * m * (m-1) * (m-2) for m in 1:N+1]
+    source = [-2 * (2m + n + 2) * w[i] for (i, n) in enumerate(active), m in 0:N+1]
+    force = [n * w[i] for (i, n) in enumerate(active)]
+    for l in 0:N
+        reachable[l+1] || continue
+        if l > 0 && iseven(l)
+            acc = _accumulator(S)
+            for (i, n) in enumerate(active)
+                n > l && break
+                acc = _muladd!(acc, force[i], M[l-n+1, n+3])
+            end
+            e[l+1] = _divexact!(acc, l)
+        end
+        for m in (iseven(l) ? 1 : 0):2:N+1-l
+            acc = _accumulator(S)
+            if m > 0
+                for j in energy_orders
+                    j > l && break
+                    acc = _muladd!(acc, e[j+1], M[l-j+1, m])
+                end
+                acc = _mul!(acc, conv[m])
+                acc = _muladd!(acc, diag[m], M[l+1, m])
+                m > 2 && (acc = _muladd!(acc, kinetic[m], M[l+1, m-2]))
+            end
+            for (i, n) in enumerate(active)
+                n > l && break
+                acc = _muladd!(acc, source[i, m+1], M[l-n+1, m+n+2])
+            end
+            M[l+1, m+2] = _divexact!(acc, m+1)
+        end
+    end
+    return e
+end
+
+# Whether the scaled energy e_l may have underflowed. The strongest coupling sets
+# λ, so this happens if ε_l needs much weaker ones. A zero can also be exact. It
+# counts as underflow if the product Π w_n^k_n, Σ n·k_n = l, can be below
+# √floatmin, which leaves the other half of the exponent range to the moments.
+# Some factor then has |w_n|^(l/n) < √floatmin.
+_underflows(plan, e, l) = false
+function _underflows(plan::_EnergyPlan{S}, e, l) where S<:AbstractFloat
+    abs(e) < floatmin(S) || return false
+    return !iszero(e) || any(abs(x)^(l/n) < sqrt(floatmin(S)) for (x, n) in zip(plan.w, plan.active))
+end
+
+# ε_l at level ν for each l in `orders`, and whether they come from BigFloat, which
+# takes over if one of them underflows. Callers warn once with _warn_bigfloat.
+function _energies(pot::Potential{T}, plan, ν::Int, orders) where T
+    e = _scaled_energies(plan, ν)
+    any(l -> _underflows(plan, e[l+1], l), orders) ||
+        return T[plan.unscale(e[l+1], l) for l in orders], false
+    T === BigFloat && throw(ArgumentError("the terms of the potential are too far apart in " *
+                                          "strength for BigFloat; use Rational coefficients"))
+    bigpot = Potential(BigFloat.(pot.vcoeffs))
+    ε, _ = _energies(bigpot, _energy_plan(bigpot, ν, plan.N), ν, orders)
+    return T.(ε), true
+end
+
+_warn_bigfloat(T) = @warn "The terms of the potential are too far apart in strength for $T. " *
+                          "Computing the energies in BigFloat and rounding back to $T."
 
 """
     energy_coeffs(pot, ν, maxorder)
@@ -500,24 +704,39 @@ Return the energy corrections ε_l^(ν) for l = 0, …, `maxorder` as a vector, 
 [`ε_l`](@ref)`(pot, ν, l)`, and odd orders are zero. Element type matches
 `eltype(pot.vcoeffs)`. Throws `ArgumentError` for negative `ν` or `maxorder`.
 
+The solver uses recurrences for the moments ⟨x^p⟩ instead of the wave function,
+so its cost hardly depends on `ν`. Rational potentials give exact results.
+
+Floating-point results are far more accurate at high levels than energies from
+the wave function. Digits are still lost where the contributions of different
+couplings to ε_l cancel, and high orders overflow, the earlier the higher the
+level. To check a result, repeat it in `BigFloat` or with rational coefficients.
+`Float32` and `Float16` potentials are computed in `Float64` and rounded at the
+end. If the terms of the potential differ so much in strength that an energy may
+have underflowed in the solver, the energies are computed in `BigFloat` at its
+current precision and rounded back, with a warning. A `BigFloat` potential throws
+an `ArgumentError` instead, but its range is so large that this hardly occurs.
+
 # Example
 ```julia
 pot = Potential([1//2, 0//1, 1//1])   # V = x²/2 + x⁴
 energy_coeffs(pot, 0, 4)              # Rational{BigInt}[1//2, 0, 3//4, 0, -21//8]
 ```
 """
-energy_coeffs(pot::Potential, ν::Int, maxorder::Int) = last(_solve(pot, ν, maxorder))
-
-# Solve through order `l` into fresh buffers and return `(Akl, ε)`. Validates
-# like `fill_Akl!`, which the fresh buffers satisfy by construction. They start
-# uninitialised because `_fill_Akl!` clears them before reading.
-function _solve(pot::Potential, ν::Int, l::Int)
-    rows, cols = _buffer_size(pot, ν, l)
+function energy_coeffs(pot::Potential{T}, ν::Int, maxorder::Int) where T
+    _check_level(ν)
+    _check_order(maxorder)
     _check_context(pot)
-    T = eltype(pot.vcoeffs)
-    Akl, ε = Matrix{T}(undef, rows, cols), Vector{T}(undef, cols)
-    _fill_Akl!(Akl, ε, pot, ν, _iterative_plan(_relative_degrees(pot, l)))
-    return Akl, ε
+    ε = zeros(T, maxorder+1)
+    ε[1] = pot.ω * (ν + one(T)/2)
+    N = maxorder - isodd(maxorder)      # odd orders vanish
+    isempty(_active_up_to(pot, N)) && return ε
+    plan = _energy_plan(pot, ν, N)
+    orders = [l for l in 2:2:N if plan.reachable[l+1]]
+    corrections, in_bigfloat = _energies(pot, plan, ν, orders)
+    in_bigfloat && _warn_bigfloat(T)
+    ε[orders .+ 1] = corrections
+    return ε
 end
 
 """
@@ -533,9 +752,9 @@ as there are coefficients. Divided differences and conversion to monomial
 coefficients take O(n²) arithmetic operations and are exact for rational
 potentials.
 
-Sampling uses the iterative solver with a reused buffer. Pass `threaded=true`
-to sample levels concurrently with one work buffer per worker, up to the
-number of Julia threads.
+Samples come from the solver behind [`energy_coeffs`](@ref), which may switch to
+`BigFloat` with a warning. The interpolation always uses the element type. Pass
+`threaded=true` to sample levels concurrently, up to the number of Julia threads.
 
 Returns a zero vector for odd orders and for even orders that cannot be
 formed from the potential's active perturbation indices.
@@ -545,9 +764,9 @@ using floating-point potentials at high order.
 
 # Accuracy
 Recovering monomial coefficients becomes ill-conditioned as the order
-increases, especially for potentials containing odd powers. For
-`V = x²/2 + x⁴` in `Float64`, the worst relative coefficient error is about
-1e-13 at order 20 and 7e-4 at order 50.
+increases, especially for potentials containing odd powers. In `Float64`, the
+worst relative coefficient error is about 2e-14 at order 20 and 3e-6 at order 50
+for `V = x²/2 + x⁴`, and 3e-13 and 4e-3 for `V = x²/2 + x³ + x⁴`.
 
 - `Rational` potentials are exact; use them when you need the coefficients.
 - With `BigFloat`, set the working precision deliberately (`setprecision`).
@@ -571,8 +790,7 @@ function find_epoly(pot::Potential{T}, order::Int; threaded::Bool=false) where T
     degree = order ÷ 2 + 1
     order == 0 && return T[pot.ω * (one(T)/2), pot.ω]
     isodd(order) && return zeros(T, degree+1)
-    degrees = _relative_degrees(pot, order)
-    last(degrees) < 0 && return zeros(T, degree+1)
+    last(_relative_degrees(pot, order)) < 0 && return zeros(T, degree+1)
 
     # The oscillator automorphism a ↦ i a†, a† ↦ i a sends H(g) to
     # -H(ig) and the number operator N to -N-1. Thus ε_l(-ν-1) =
@@ -581,15 +799,17 @@ function find_epoly(pot::Potential{T}, order::Int; threaded::Bool=false) where T
     n = degree ÷ 2 + 1
     dd = Vector{T}(undef, n)
     half = one(T)/2
-    plan = _iterative_plan(degrees)
+    plan = _energy_plan(pot, n-1, order)
+    in_bigfloat = fill(false, n)
     workers = threaded ? min(n, Threads.nthreads()) : 1
     if workers == 1
-        _sample_epoly!(dd, pot, plan, odd, half, 0:n-1)
+        _sample_epoly!(dd, in_bigfloat, pot, plan, odd, half, 0:n-1)
     else
         @sync for worker in 1:workers
-            Threads.@spawn _sample_epoly!(dd, pot, plan, odd, half, worker-1:workers:n-1)
+            Threads.@spawn _sample_epoly!(dd, in_bigfloat, pot, plan, odd, half, worker-1:workers:n-1)
         end
     end
+    any(in_bigfloat) && _warn_bigfloat(T)
 
     # z_i - z_(i-k) = k(2i-k+1) for zero-based nodes i.
     for k = 1:n-1, i = n:-1:k+1
@@ -621,15 +841,13 @@ function find_epoly(pot::Potential{T}, order::Int; threaded::Bool=false) where T
     return coeffs
 end
 
-function _sample_epoly!(dd, pot::Potential{T}, plan, odd, half, levels) where T
+function _sample_epoly!(dd, in_bigfloat, pot::Potential, plan, odd, half, levels)
     # Verify that a spawned worker sees the caller's BigFloat context.
     _check_context(pot)
-    cols = length(plan.degrees)
-    Akl = Matrix{T}(undef, last(levels) + length(plan.first_order) + 2, cols)
-    ε = Vector{T}(undef, cols)
     for ν in levels
-        _fill_Akl!(Akl, ε, pot, ν, plan)
-        dd[ν+1] = odd ? ε[end] / (ν + half) : ε[end]
+        corrections, in_bigfloat[ν+1] = _energies(pot, plan, ν, plan.N:plan.N)
+        ε = only(corrections)
+        dd[ν+1] = odd ? ε / (ν + half) : ε
     end
     return nothing
 end

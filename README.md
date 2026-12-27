@@ -4,7 +4,7 @@
 [![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)](Project.toml)
 
 BenderWu.jl computes perturbation series for the energy levels and wave functions of one-dimensional quantum systems with polynomial potentials.
-It solves the Bender-Wu recursion relations, so the first 100 orders of the anharmonic oscillator take about a tenth of a second in exact rational arithmetic.
+It solves recursion relations order by order. The ground-state energy of the quartic anharmonic oscillator up to order $g^{100}$ takes less than a millisecond in exact rational arithmetic.
 You can also work in `Float64`, or in `BigFloat` at any precision.
 
 ```julia
@@ -102,7 +102,7 @@ The coefficient type decides the arithmetic.
 |---|---|---|---|
 | `Rational`, e.g. `1//2` | exact | exact coefficients at any order | $2 c_2$ must be the square of a rational, so that $\omega$ is rational |
 | `BigFloat` | any precision you set | high orders when $\omega$ is irrational | build the potential inside `setprecision`, see [Precision](#precision) |
-| `Float64` | double precision | quick checks at low order | polynomial fits in $\nu$ lose accuracy with order, see [below](#energy-as-a-polynomial-in-ν) |
+| `Float64` | double precision | fast energies, also at excited levels | high orders overflow, for the quartic at order 282 for $\nu = 0$ and 152 for $\nu = 1000$; polynomial fits in $\nu$ lose accuracy with order, see [below](#energy-as-a-polynomial-in-ν) |
 
 Integer coefficients become `Float64`.
 `Rational{Int}` becomes `Rational{BigInt}`, so high orders cannot overflow.
@@ -133,7 +133,10 @@ pot = Potential([2 => 1//2, 4 => 1//1])
 ε[9] == ε_l(pot, 0, 8)   # true, ε[l+1] holds order l
 ```
 
-To reuse memory across many levels or orders, fill preallocated arrays with `fill_Akl!`, which also gives the wave-function coefficients:
+The energies come from recurrences for the moments $\langle x^p \rangle$, not from the wave function, so high levels cost little more than the ground state.
+[docs/moment-energies.md](docs/moment-energies.md) has the derivation and the limits of floating-point accuracy.
+
+If you need the wave-function coefficients as well, `fill_Akl!` writes both into preallocated arrays:
 
 ```julia
 Akl, ε = initialize_Akl_eps(pot, 0, 100)
@@ -176,7 +179,7 @@ epoly_taylor_derivatives(p)   # [3//2, 3//1], the first and second derivative at
 ```
 
 The parity of the polynomial in $\nu+\tfrac12$ lets `find_epoly` use about half as many sample levels as there are coefficients.
-Pass `threaded=true` to sample levels in parallel when Julia has multiple threads. Each worker uses its own work buffer.
+Pass `threaded=true` to sample levels in parallel when Julia has multiple threads.
 
 Recovering monomial coefficients becomes ill-conditioned at high orders even with this symmetry.
 Use rational coefficients for exact results, or check a `BigFloat` calculation by repeating it at higher precision.
@@ -239,8 +242,9 @@ Every function has a docstring with the details; type `?ε_l` in the REPL.
 
 ## Performance
 
-In exact rational arithmetic and up to order 50, BenderWu.jl is between 15 and 800 times faster than the reference Mathematica package `BenderWu.m`, depending on the potential and the order.
-The quartic ground state to order 50 takes 3 ms here and 105 ms in Mathematica.
+In exact rational arithmetic and up to order 50, BenderWu.jl v1.3.0 is between 15 and 800 times faster than the reference Mathematica package `BenderWu.m`, depending on the potential and the order.
+The quartic ground state to order 50 takes 3 ms in v1.3.0 and 105 ms in Mathematica.
+Later versions compute energies faster; the comparison has not been rerun yet.
 [BENCHMARKS.md](BENCHMARKS.md) has the full comparison, and [benchmark/README.md](benchmark/README.md) explains how to rerun it.
 
 ## References

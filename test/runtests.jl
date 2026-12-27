@@ -138,6 +138,7 @@ end
             fill_Akl!(Akl, ε, pot_v, ν, N)
             @test all(isapprox(a, b; rtol = 1e-12)
                       for (a, b) in zip(ε, rs_energies(vc, ν, N)))
+            @test energy_coeffs(pot_v, ν, N) == ε
         end
     end
 
@@ -170,6 +171,9 @@ end
                       for k in 0:size(Akl, 1)-1, l in 0:maxorder)
             @test all(ε[l+1] == ε_l(pot_vc, ν, l) for l in 0:maxorder)
             @test eigenstate_coeffs(pot_vc, ν, maxorder) == Akl
+            # Independent of the moment solver: the k = ν boundary condition of
+            # the Bender-Wu recurrence must give the same energies.
+            @test all(ε[l+1] == BenderWu._eps_update(Akl, pot_vc, ν, l) for l in 2:2:maxorder)
         end
         # Layout and element type for every supported numeric type.
         for p in (pot, Potential([1//2, 0//1, 1//1]), Potential(BigFloat.([1//2, 0, 1])))
@@ -182,6 +186,92 @@ end
             @test eltype(ε) == eltype(p.vcoeffs)
             @test ε == [ε_l(p, 2, l) for l in 0:4]
         end
+    end
+
+    @testset "Energies from moments" begin
+        exact(vc, ν, N) = energy_coeffs(Potential(Rational{BigInt}.(vc)), ν, N)
+        close(a, b) = all(isapprox(x, y; rtol = 8 * eps(eltype(a)) * length(a)) for (x, y) in zip(a, b))
+        # ω ≠ 1, fractional and negative couplings: compare with the energies
+        # from the wave function, as above.
+        for vc in ([9//8, 1//3, -2//7], [1//72, 0//1, 1//5, -3//4], [2//1, 1//3, -1//5, 1//7, 1//11]), ν in (0, 3)
+            Akl = eigenstate_coeffs(Potential(vc), ν, 10)
+            ε = energy_coeffs(Potential(vc), ν, 10)
+            @test all(ε[l+1] == BenderWu._eps_update(Akl, Potential(vc), ν, l) for l in 2:2:10)
+        end
+        # Issue #69: Float64 stays accurate at high levels, where the energies
+        # of the Bender-Wu recurrence have no correct digit. fill_Akl! agrees.
+        for vc in ([0.5, 0.0, 1.0], [0.5, 1.0, 1.0]), ν in (30, 100)
+            @test close(energy_coeffs(Potential(vc), ν, 20), exact(vc, ν, 20))
+            Akl, ε = initialize_Akl_eps(Potential(vc), ν, 20)
+            fill_Akl!(Akl, ε, Potential(vc), ν, 20)
+            @test ε == energy_coeffs(Potential(vc), ν, 20)
+        end
+        # Issue #68: exact energies at high levels, against the polynomial
+        # sampled at ν ≤ 3.
+        pot_m = Potential([1//2, 1//1, 1//1])
+        @test ε_l(pot_m, 10^6, 10) == evaluate_epoly(big(10)^6, find_epoly(pot_m, 10))
+        # Scaling: the unscaled moments or couplings overflow in each case, but
+        # the energies are representable.
+        for (vc, N) in [([0.5, 0.0, 1/128], 298), ([0.5, 0.0, 1e308], 2),
+                        (Float32[0.5, 0.0, 1.0], 52), (Float16[0.5, 0.0, 1.0], 10)]
+            @test close(energy_coeffs(Potential(vc), 0, N), exact(vc, 0, N))
+        end
+        # Weak couplings, whose energies must not depend on the orders requested.
+        for (vc, N, Nmax) in [([0.5, 0.0, 1/128], 298, 510), ([0.5, 0.0, 1e-4], 200, 200),
+                              (Float32[0.5, 0.0, 1/128], 50, 80), ([0.5, 1e-8, 1e-3], 20, 60)]
+            @test close(energy_coeffs(Potential(vc), 0, Nmax)[1:N+1], exact(vc, 0, N))
+        end
+        # Couplings too far apart: ε₂ needs only the weak ones, alone or squared.
+        # The energies come from BigFloat, with one warning per call.
+        warning = (:warn, r"too far apart .* for Float64.* BigFloat")
+        for vc in ([0.5, 0.0, 1e-200, 0.0, 1e300], [0.5, 1e-100, 0.0, 0.0, 1e300])
+            p = Potential(vc)
+            ε = @test_logs warning energy_coeffs(p, 0, 4)
+            @test ε isa Vector{Float64} && close(ε, exact(vc, 0, 4))
+            Akl, ε_fill = initialize_Akl_eps(p, 0, 4)
+            @test_logs warning fill_Akl!(Akl, ε_fill, p, 0, 4)
+            @test ε_fill == ε
+            @test close(@test_logs(energy_coeffs(p, 0, 2)), exact(vc, 0, 2))
+        end
+        # The same with equal couplings but very different powers.
+        p = Potential([2 => 128.0, 5 => 2.0^29, 130 => 2.0^29])
+        @test @test_logs(warning, ε_l(p, 0, 128)) ≈ last(exact(p.vcoeffs, 0, 128))
+        # find_epoly warns once for all levels.
+        p = Potential([2 => 0.5, 3 => 1e-200, 6 => 1e300])
+        epoly = find_epoly(Potential(Rational{BigInt}.(p.vcoeffs)), 6)
+        for threaded in (false, true)
+            @test @test_logs(warning, find_epoly(p, 6; threaded)) ≈ epoly
+        end
+        # Nothing is left to switch to for BigFloat. The buffers stay untouched.
+        p = Potential([2 => big(0.5), 4 => ldexp(big(1.0), -2^62 + 10), 6 => ldexp(big(1.0), 2^62 - 10)])
+        Akl, ε = fill!.(initialize_Akl_eps(p, 0, 4), 7)
+        @test_throws "too far apart" fill_Akl!(Akl, ε, p, 0, 4)
+        @test all(==(7), Akl) && all(==(7), ε)
+        # x⁵ only enters in pairs, from order 6 on, so it must not affect the scale.
+        @test ε_l(Potential([0.5, 0.0, 1e-100, 1e300]), 0, 4) ≈ -2.625e-200
+        # ε_l needs only its own order. An exact zero needs no BigFloat.
+        @test @test_logs(ε_l(Potential([0.5, 0.0, 1e-200, 0.0, 1e300]), 0, 4)) ≈ 1.875e300
+        @test iszero(@test_logs(ε_l(Potential([0.5, 6.0, 66.0]), 0, 2)))
+        # Float32 and Float16 have too little range for the scaled recurrence.
+        for (vc, ν, l) in [(Float32[0.5, 0.0, 1/512], 100, 80), (Float16[0.5, 0.0, 1/512], 100, 12)]
+            @test ε_l(Potential(vc), ν, l) ≈ last(exact(vc, ν, l))
+        end
+        # Float16: m(m-1)(m-2) and 2ν+1 overflow, the energies do not.
+        @test ε_l(Potential([2 => Float16(32), 44 => Float16(1)]), 0, 42) ≈ prod(big.(1:2:43)) // big(16)^22 rtol = 0.01
+        @test ε_l(Potential(Float16[0.5, 0.0, 1/16384]), 20000, 2) ≈ 36622.925 rtol = 0.01
+        # First-order energy 3v₄/(4ω²) = 3/4 at extreme frequencies.
+        @test ε_l(Potential([5e239, 0.0, 1e240]), 0, 2) ≈ 0.75
+        @test ε_l(Potential([5e-241, 0.0, 1e-240]), 0, 2) ≈ 0.75
+        # First order in x^1294, ⟨0|x^1294|0⟩ = 1293!!/2^647: m(m-1)(m-2)
+        # overflows Int32.
+        @test ε_l(Potential([2 => 1//2, 1294 => 1//1]), 0, 1292) == prod(big.(1:2:1293)) // big(2)^647
+        # Terms beyond the requested order must not contribute.
+        @test ε_l(Potential([2 => 1//2, 4 => 1//1, 1002 => 1//1000003]), 0, 4) == -21//8
+        # Other real types use the unscaled recurrence.
+        p = Potential([1.0, 0.3, 0.7])
+        plan = invoke(BenderWu._energy_plan, Tuple{Potential, Int, Int}, p, 2, 12)
+        @test plan.unscale(BenderWu._scaled_energies(plan, 2)[end], 12) ≈ ε_l(p, 2, 12) rtol = 1e-13
+        @test plan.level(typemax(Int)) ≈ 2.0^64 / p.ω   # 4e₀ = (2ν+1)/ω without integer overflow
     end
 
     @testset "A_kl stays finite where ε_l overflows" begin
