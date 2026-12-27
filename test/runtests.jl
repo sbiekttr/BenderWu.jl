@@ -188,6 +188,20 @@ end
         end
     end
 
+    @testset "Integer wave-function solver matches the generic recurrence" begin
+        # Rational potentials have their own _fill_Akl!. The generic method must
+        # give the same table: ω ≠ 1, negative and fractional couplings, gaps.
+        for vc in ([1//2], [9//8, 1//3, -2//7], [1//72, 0//1, 1//5, -3//4], [1//2, 0//1, 0//1, 1//1, 0//1, 1//1]), ν in (0, 1, 6)
+            p = Potential(vc)
+            Akl = eigenstate_coeffs(p, ν, 11)
+            A, ε = initialize_Akl_eps(p, ν, 11)
+            plan = BenderWu._iterative_plan(BenderWu._relative_degrees(p, 11))
+            invoke(BenderWu._fill_Akl!, Tuple{Any, Any, Potential, Any, Any}, A, ε, p, ν, plan)
+            @test Akl == A
+            @test ε == energy_coeffs(p, ν, 11)
+        end
+    end
+
     @testset "Energies from moments" begin
         exact(vc, ν, N) = energy_coeffs(Potential(Rational{BigInt}.(vc)), ν, N)
         close(a, b) = all(isapprox(x, y; rtol = 8 * eps(eltype(a)) * length(a)) for (x, y) in zip(a, b))
