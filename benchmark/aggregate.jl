@@ -4,8 +4,10 @@
 # writes BENCHMARKS.md at the repo root. Any validation failure throws before
 # anything is written.
 #
+# With --quick, only validates the results of the quick runs and writes nothing.
+#
 # Usage:
-#   julia --project=benchmark benchmark/aggregate.jl
+#   julia --project=benchmark benchmark/aggregate.jl [--quick]
 
 using JSON3
 using Plots
@@ -13,6 +15,7 @@ using Printf
 
 include(joinpath(@__DIR__, "cases.jl"))
 
+const QUICK = "--quick" in ARGS
 const ROOT = abspath(joinpath(@__DIR__, ".."))
 const PLOTS_DIR = joinpath(@__DIR__, "plots")
 isdir(PLOTS_DIR) || mkpath(PLOTS_DIR)
@@ -255,11 +258,13 @@ end
 # Main
 
 function main()
-    jl  = load_results(joinpath(@__DIR__, "results_julia.json"))
-    mma = load_results(joinpath(@__DIR__, "results_mma.json"))
+    suffix = QUICK ? "_quick" : ""
+    jl  = load_results(joinpath(@__DIR__, "results_julia$suffix.json"))
+    mma = load_results(joinpath(@__DIR__, "results_mma$suffix.json"))
 
     rows = join_results(jl, mma)
     println("All $(length(rows)) cases match exactly.")
+    QUICK && return
 
     plot_per_potential(rows)
     plot_speedup(rows)

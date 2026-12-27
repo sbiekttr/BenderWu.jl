@@ -154,11 +154,12 @@ end
 """
     max_k(pot, ν, l)
 
-Return the maximum k-index K_l^(ν) at perturbation order `l` for quantum number `ν`.
+Return an upper bound K_l^(ν) on the k-index at perturbation order `l` for quantum number `ν`.
 
 K_l^(ν) bounds the support of the wave function coefficients A_{k,l}^(ν): all
-coefficients with k > K_l^(ν) vanish. This bound depends on the degree of the
-leading perturbation term in `pot`. Throws `ArgumentError` for negative `ν` or `l`.
+coefficients with k > K_l^(ν) vanish. The coefficient at k = K_l^(ν) can vanish
+too, for example when no order `l` can be formed from the terms of `pot`. The
+bound depends on the degree of the leading perturbation term in `pot`. Throws `ArgumentError` for negative `ν` or `l`.
 """
 function max_k(pot::Potential, ν::Int, l::Int)
     _check_level(ν)
@@ -352,8 +353,8 @@ be reused across levels, potentials and orders as long as they are at least as
 large as what `initialize_Akl_eps(pot, ν, maxorder)` allocates: both arrays are
 zeroed before filling, so the result matches a fresh allocation exactly.
 `Akl` must be a matrix and `ε` a vector, both with one-based indexing. Both
-must have element type `eltype(pot.vcoeffs)` and must not share storage
-(e.g. `ε = view(Akl, 1, :)`).
+must have element type `eltype(pot.vcoeffs)` and must not share storage with
+each other (e.g. `ε = view(Akl, 1, :)`) or with `pot.vcoeffs`.
 
 Throws `ArgumentError` for negative `ν` or `maxorder`, non-one-based axes, a
 mismatched element type or overlapping buffers, and `DimensionMismatch` for
@@ -387,6 +388,8 @@ function fill_Akl!(Akl::AbstractMatrix, ε::AbstractVector, pot::Potential, ν::
     # storage would silently corrupt its inputs.
     Base.mightalias(Akl, ε) &&
         throw(ArgumentError("Akl and ε must not share storage"))
+    (Base.mightalias(Akl, pot.vcoeffs) || Base.mightalias(ε, pot.vcoeffs)) &&
+        throw(ArgumentError("Akl and ε must not share storage with the potential's coefficients"))
 
     return _fill_Akl!(Akl, ε, pot, ν, _iterative_plan(_relative_degrees(pot, maxorder)))
 end
@@ -644,20 +647,31 @@ the k-th output element (1-indexed) is k! · c_k, i.e. the k-th derivative of
 the polynomial at ν = 0. Output length is `length(epoly) - 1` (the constant
 term c_0 is not a derivative). The output element type is the promoted type
 of all coefficients, so `Float64`, `BigFloat` and `Rational{BigInt}` inputs
-keep their type.
+keep their type. Throws `InexactError` if a derivative overflows a fixed-width
+integer type.
 """
 function epoly_taylor_derivatives(epoly)
     isempty(epoly) && throw(ArgumentError("epoly must be non-empty"))
     T = mapreduce(typeof, promote_type, epoly)
     ds = Vector{T}(undef, length(epoly)-1)
-    # Accumulate k! as a BigInt so it never overflows, and convert it to T
-    # before multiplying, so the product never depends on BigFloat precision.
     fact = big(1)
     for k in eachindex(ds)
         fact *= k
-        ds[k] = T(fact) * epoly[k+1]
+        ds[k] = _times_factorial(T, fact, epoly[k+1])
     end
     return ds
+end
+
+# k!·c in type T, with k! given as a BigInt. For floats, k! can overflow T while
+# the product does not. Then shift k! into the range of T, multiply, and undo the
+# shift. Converting k! to T first keeps the result independent of the BigFloat
+# precision.
+_times_factorial(::Type{T}, fact::BigInt, c) where T = T(fact * c)
+function _times_factorial(::Type{T}, fact::BigInt, c) where T<:AbstractFloat
+    f = T(fact)
+    isfinite(f) && return f * c
+    shift = ndigits(fact, base=2) - exponent(floatmax(T))
+    return ldexp(T(fact >> shift) * c, shift)
 end
 
 """
