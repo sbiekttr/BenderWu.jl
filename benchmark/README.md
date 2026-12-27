@@ -72,8 +72,8 @@ julia --project=benchmark benchmark/aggregate.jl --quick
 
 - Each Julia sample builds a fresh `Potential`, so every call recomputes from
   scratch, as every `BenderWu[…]` call does in Mathematica.
-- Both runners take up to 50 samples within a 5 s budget per case (at
-  least one), after a warm-up call, and report the median and minimum.
+- Both runners take up to 50 samples of one call each within a 5 s budget per
+  case (at least one), after a warm-up call, and report the median and minimum.
   Julia uses `BenchmarkTools.@benchmark`; Mathematica uses `AbsoluteTiming`
   in a loop with the same limits. The report compares medians.
 - `aggregate.jl` requires both sides to contain exactly the same cases.

@@ -33,7 +33,9 @@ function bench_case(c)
     # Reference result for the validation pass.
     ε_ref = energy_coeffs(Potential(coeffs), ν, N)
 
-    b = @benchmark energy_coeffs(Potential($coeffs), $ν, $N)
+    # One call per sample, as in run_mathematica.wls. Without `evals`,
+    # BenchmarkTools first spends about 5 s per case on tuning it.
+    b = @benchmark energy_coeffs(Potential($coeffs), $ν, $N) evals=1
 
     return (
         potential = c.potential,
