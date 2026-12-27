@@ -1,7 +1,7 @@
 #!/usr/bin/env wolframscript
 (* Times the Mathematica BenderWu.m implementation in exact-rational mode
    across the same matrix as benchmark/cases.jl and writes
-   benchmark/results_mma.json.
+   benchmark/results_mma.json, or results_mma_quick.json with --quick.
 
    Usage:
      wolframscript -file benchmark/run_mathematica.wls [--quick]
@@ -79,13 +79,14 @@ Do[
 
 machine = <|
   "mathematica_version" -> $Version,
-  "kernel_id" -> $MachineName,
   "cpu" -> $ProcessorType,
   "os" -> $OperatingSystem
 |>;
 
 out = <|"machine" -> machine, "results" -> results|>;
 
-outPath = FileNameJoin[{DirectoryName[$InputFileName], "results_mma.json"}];
+(* Quick runs must not replace the published results. *)
+outPath = FileNameJoin[{DirectoryName[$InputFileName],
+  If[quick, "results_mma_quick.json", "results_mma.json"]}];
 Export[outPath, out, "JSON"];
 Print["Wrote ", outPath];

@@ -58,12 +58,14 @@ julia --project=benchmark benchmark/aggregate.jl
 ```
 
 For a fast sanity check, both runners support `--quick` which restricts the
-sweep to ν = 0 and N = 10 for each potential:
+sweep to ν = 0 and N = 10 for each potential. Quick runs write
+`results_*_quick.json` (ignored by Git), and `aggregate.jl --quick` validates
+them without touching the published plots and report:
 
 ```bash
 julia --project=benchmark benchmark/run_julia.jl --quick
 wolframscript -file benchmark/run_mathematica.wls --quick
-julia --project=benchmark benchmark/aggregate.jl
+julia --project=benchmark benchmark/aggregate.jl --quick
 ```
 
 ## Methodology notes
