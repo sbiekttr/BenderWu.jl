@@ -178,7 +178,15 @@ evaluate_epoly(3, p)          # 75//4, equal to ε_l(pot, 3, 2)
 epoly_taylor_derivatives(p)   # [3//2, 3//1], the first and second derivative at ν = 0
 ```
 
-For rational potentials, `find_epoly` interpolates exact energies at several levels.
+`energy_polynomials(pot, N)` returns the polynomials of all orders up to $N$, with order $l$ in entry `l+1`.
+All orders share the same solves, so use it instead of calling `find_epoly` for one order after another:
+
+```julia
+polys = energy_polynomials(pot, 100)
+polys[3] == p                 # true
+```
+
+For rational potentials, both functions interpolate exact energies at several levels.
 Pass `threaded=true` to compute them in parallel when Julia has multiple threads.
 For floating-point potentials, a single solve gives the coefficients directly, about as accurately as the energies.
 At order 50 of $V = \tfrac12 x^2 + x^3 + x^4$, the worst relative error in `Float64` is 9e-15.
@@ -209,7 +217,7 @@ Build it inside `setprecision`:
 ```julia
 polys = setprecision(BigFloat, 256) do
     pot = Potential([2 => BigFloat(1//2), 4 => BigFloat(1)])
-    [find_epoly(pot, l) for l in 0:2:50]
+    energy_polynomials(pot, 50)
 end
 ```
 
@@ -231,6 +239,7 @@ Start from exact values as well.
 | `initialize_Akl_eps(pot, ν, N)` | zeroed arrays `(Akl, ε)` sized for orders up to `N` |
 | `fill_Akl!(Akl, ε, pot, ν, N)` | `nothing`, and fills $\varepsilon_l^{(\nu)}$ into `ε[l+1]` and $A_{k,l}^{(\nu)}$ into `Akl[k+1, l+1]` |
 | `find_epoly(pot, l; threaded=false)` | the coefficients of $\varepsilon_l^{(\nu)}$ as a polynomial in $\nu$ |
+| `energy_polynomials(pot, N; threaded=false)` | the polynomials of `find_epoly` for $l \le N$ in entry `l+1` |
 | `evaluate_epoly(ν, p)` | the polynomial `p` at `ν` |
 | `epoly_taylor_derivatives(p)` | the derivatives of `p` at $\nu = 0$, with the `k`-th derivative in entry `k` |
 | `eigenstate_coeffs(pot, ν, N)` | the wave-function coefficients $A_{k,l}^{(\nu)}$ for $l \le N$ in `Akl[k+1, l+1]` |

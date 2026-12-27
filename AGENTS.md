@@ -13,7 +13,7 @@ Julia implementation of the **Bender-Wu method** for perturbative energy levels 
 
 - **`Potential{T}`** — immutable polynomial potential; `vcoeffs[n]` is the coefficient of $x^{n+1}$, e.g. `Potential([0.5, 0.0, 1.0])` for $V = \frac{1}{2}x^2 + x^4$. The element type (`Float64`, `BigFloat` or exact `Rational{BigInt}`) sets the output type. Its docstring is the reference for validation, type normalization and `BigFloat` context binding.
 - **`ν`** — quantum number (0-based level). **`l`** — Bender-Wu order, the power of $g$; odd energy orders vanish, odd wave-function orders need not.
-- Two solvers: `_scaled_energies` computes energies from moment recurrences without the wave function and is behind `ε_l`, `energy_coeffs` and `find_epoly` (the coefficients of ε_l as a polynomial in ν: interpolated for rationals, one solve on polynomials for floats). `docs/moment-energies.md` has the derivation and the proof that it is exact for rationals. `_fill_Akl!` runs the Bender-Wu recurrence for the wave function, with a separate integer method for rationals, and is behind `fill_Akl!`, `eigenstate_coeffs` and `A_kl`.
+- Two solvers: `_scaled_energies` computes energies from moment recurrences without the wave function and is behind `ε_l`, `energy_coeffs`, `find_epoly` (the coefficients of ε_l as a polynomial in ν) and `energy_polynomials` (the same for all orders). Polynomials are interpolated for rationals and come from one solve on polynomials for floats. `docs/moment-energies.md` has the derivation and the proof that it is exact for rationals. `_fill_Akl!` runs the Bender-Wu recurrence for the wave function, with a separate integer method for rationals, and is behind `fill_Akl!`, `eigenstate_coeffs` and `A_kl`.
 
 ## Running and Testing
 

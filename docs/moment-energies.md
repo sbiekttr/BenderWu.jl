@@ -1,7 +1,7 @@
 # Energies from moments
 
-This note derives the recurrence behind `ε_l`, `energy_coeffs` and `find_epoly`, and proves that it runs in exact integer arithmetic for rational potentials.
-The implementation is `_energy_plan`, `_scaled_energies` and, for polynomials in $\nu$, `_direct_epoly` in [`src/BenderWu.jl`](../src/BenderWu.jl).
+This note derives the recurrence behind `ε_l`, `energy_coeffs`, `find_epoly` and `energy_polynomials`, and proves that it runs in exact integer arithmetic for rational potentials.
+The implementation is `_energy_plan`, `_scaled_energies` and, for polynomials in $\nu$, `_direct_epolys` in [`src/BenderWu.jl`](../src/BenderWu.jl).
 
 ## 1. Recurrence
 
@@ -138,8 +138,8 @@ Both $s^2$ and $\lambda s$ are powers of two, so the scaling itself adds no roun
 One coupling, the strongest in this sense, determines $\lambda s$.
 An energy that only involves much weaker ones can underflow in scaled form.
 In `Float64` this takes couplings hundreds of orders of magnitude apart, or very different powers of $x$ with large couplings.
-The solver then repeats the calculation in `BigFloat`, rounds the energies back and prints a warning.
-It also does so for an energy that is exactly zero if the couplings alone could explain the zero by underflow.
+The solver then repeats the calculation in `BigFloat`, takes the affected energies from there, rounds them back and prints a warning.
+It also does so for an energy that is exactly zero if the couplings that can enter it could explain the zero by underflow.
 `BigFloat` potentials throw an `ArgumentError` instead, but their range is so large that this hardly occurs.
 
 Energies taken from the Bender-Wu recurrence lose all digits at high levels, because $\varepsilon_l$ is a small difference of large wave-function coefficients.
@@ -177,7 +177,7 @@ in every product on the right of Eq. (6), these bounds add up to at most $\lfloo
 Hence $\varepsilon_l$ contains only the powers $K^{l/2+1}, K^{l/2-1}, \dots$
 It is a polynomial in $\nu$ of degree at most $l/2+1$ and has parity $(-1)^{l/2+1}$ in $\nu + \tfrac12$.
 
-For floating-point potentials, `find_epoly` runs the same kernel once on polynomials in $u$.
+For floating-point potentials, `find_epoly` and `energy_polynomials` run the same kernel once on polynomials in $u$.
 The alternative is to interpolate $\varepsilon_l$ in $\nu(\nu+1)$ from integer levels, but this amplifies the rounding errors of the samples, however accurately the interpolation itself is done.
 The worst relative error of a coefficient in `Float64` is:
 
@@ -190,6 +190,10 @@ The worst relative error of a coefficient in `Float64` is:
 | $x^2(1-x)^2/2$ | 20 | 3e-13 | 2e-16 |
 | | 50 | 3 | 2e-15 |
 
+If one coefficient of an order may have underflowed, the solver takes the whole polynomial of that order from `BigFloat`.
+The coefficients span a wider range than an energy at a single level, so they can overflow although all of them are representable.
+For $V = x^2/2 + x^4/128$ in `Float64`, they are correct at order 480, but `NaN` at order 510, where the ground-state energy is still finite.
+
 Rational potentials keep the interpolation, which is exact for them.
 Multiplying polynomials makes the single solve $O(N^5)$, compared with $O(N^4)$ for the $O(N)$ samples.
-With exact arithmetic, both take about the same time at order 50 (1.4 and 1.6 ms for the quartic), but the single solve is two to four times slower at orders 100 to 150.
+With exact arithmetic, both take about the same time for one polynomial of order 50 (1.4 and 1.6 ms for the quartic), but the single solve is two to four times slower at orders 100 to 150.
