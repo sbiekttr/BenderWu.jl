@@ -654,16 +654,17 @@ end
 # value leaves the normal range. s² is about (N+2ν)/(2ω), because unscaled
 # moments grow like ((N+ν)/ω)^(p/2) and overflow long before ε_l does. λs is as
 # large as |w_n| ≤ 1 allows for every n, so that weak couplings do not underflow.
+# `spread` replaces N+2+2ν in s².
 # Types narrower than Float64 have too little range and are computed in Float64.
 _work_type(::Type{T}) where T = T
 _work_type(::Type{<:Union{Float16,Float32}}) = Float64
-function _energy_plan(pot::Potential{T}, ν::Int, N::Int) where T<:AbstractFloat
+function _energy_plan(pot::Potential{T}, ν::Int, N::Int; spread=N + 2 + 2.0ν) where T<:AbstractFloat
     S = _work_type(T)
     ω, v = S(pot.ω), S.(pot.vcoeffs)
     active = _active_up_to(pot, N)
     a = exponent(v[1]) + 1
     c = ldexp(v[1], 1 - a)                                          # ω² = c·2^a
-    h = exponent(N + 2 + 2.0ν) - exponent(ω) - 1                    # log2 of s²
+    h = exponent(spread) - exponent(ω) - 1                          # log2 of s²
     μ = minimum(fld(a - exponent(v[n+1]) - 1, n) for n in active)   # log2 of λs
     w = S[ldexp(v[n+1], μ*n - a - 1) / c for n in active]
     level(ν) = (S(ν) + one(S)/2) * (2 * ldexp(ω, -a - h) / c)
@@ -754,13 +755,16 @@ function _energies(pot::Potential{T}, plan, ν::Int, orders) where T
     e = _scaled_energies(plan, ν)
     any(l -> _underflows(plan, e[l+1], l), orders) ||
         return T[plan.unscale(e[l+1], l) for l in orders], false
-    T === BigFloat && throw(ArgumentError("the terms of the potential are too far apart in " *
-                                          "strength for BigFloat; use Rational coefficients"))
-    bigpot = Potential(BigFloat.(pot.vcoeffs))
+    bigpot = _bigfloat_potential(pot)
     ε, _ = _energies(bigpot, _energy_plan(bigpot, ν, plan.N), ν, orders)
     return T.(ε), true
 end
 
+function _bigfloat_potential(pot::Potential{T}) where T
+    T === BigFloat && throw(ArgumentError("the terms of the potential are too far apart in " *
+                                          "strength for BigFloat; use Rational coefficients"))
+    return Potential(BigFloat.(pot.vcoeffs))
+end
 _warn_bigfloat(T) = @warn "The terms of the potential are too far apart in strength for $T. " *
                           "Computing the energies in BigFloat and rounding back to $T."
 
@@ -814,32 +818,26 @@ Return the coefficients of the energy polynomial ε^(order)(ν) at perturbation
 order `order`.
 
 The energy polynomial at even order l has degree at most l/2+1 and parity
-(-1)^(l/2+1) in ν+1/2. For odd parity, divide out a factor of ν+1/2. The
-result can be interpolated in ν(ν+1) from about half as many integer levels
-as there are coefficients. Divided differences and conversion to monomial
-coefficients take O(n²) arithmetic operations and are exact for rational
-potentials.
+(-1)^(l/2+1) in ν+1/2.
 
-Samples come from the solver behind [`energy_coeffs`](@ref), which may switch to
-`BigFloat` with a warning. The interpolation always uses the element type. Pass
-`threaded=true` to sample levels concurrently, up to the number of Julia threads.
+- Rational potentials: the polynomial is interpolated in ν(ν+1) from exact
+  energies at about half as many integer levels as there are coefficients. Pass
+  `threaded=true` to sample levels concurrently, up to the number of Julia threads.
+- Floating-point potentials: a single solve of the recurrence behind
+  [`energy_coeffs`](@ref) gives the coefficients directly, so `threaded` has no
+  effect. Like `energy_coeffs`, it may switch to `BigFloat` with a warning.
 
 Returns a zero vector for odd orders and for even orders that cannot be
 formed from the potential's active perturbation indices.
 Throws `ArgumentError` for negative `order`.
-The element type matches `eltype(pot.vcoeffs)`; see Accuracy below before
-using floating-point potentials at high order.
+The element type matches `eltype(pot.vcoeffs)`.
 
 # Accuracy
-Recovering monomial coefficients becomes ill-conditioned as the order
-increases, especially for potentials containing odd powers. In `Float64`, the
-worst relative coefficient error is about 2e-14 at order 20 and 3e-6 at order 50
-for `V = x²/2 + x⁴`, and 3e-13 and 4e-3 for `V = x²/2 + x³ + x⁴`.
-
-- `Rational` potentials are exact; use them when you need the coefficients.
-- With `BigFloat`, set the working precision deliberately (`setprecision`).
-  Check a result by comparing with a run at higher precision.
-- Use `Float64` only at low orders.
+`Rational` potentials are exact. Floating-point coefficients are about as
+accurate as the energies: in `Float64`, the worst relative error at order 50 is
+3e-16 for `V = x²/2 + x⁴` and 9e-15 for `V = x²/2 + x³ + x⁴`. Digits are lost
+where the contributions of different couplings cancel, and high orders overflow.
+To check a result, repeat it in `BigFloat` or with rational coefficients.
 
 A `BigFloat` potential is bound to its construction precision and rounding
 mode, at every `order`. After changing either, build a new `Potential` inside
@@ -859,6 +857,8 @@ function find_epoly(pot::Potential{T}, order::Int; threaded::Bool=false) where T
     order == 0 && return T[pot.ω * (one(T)/2), pot.ω]
     isodd(order) && return zeros(T, degree+1)
     last(_relative_degrees(pot, order)) < 0 && return zeros(T, degree+1)
+    # Interpolation amplifies rounding errors by many orders of magnitude.
+    T <: AbstractFloat && return _direct_epoly(pot, order)
 
     # The oscillator automorphism a ↦ i a†, a† ↦ i a sends H(g) to
     # -H(ig) and the number operator N to -N-1. Thus ε_l(-ν-1) =
@@ -868,16 +868,14 @@ function find_epoly(pot::Potential{T}, order::Int; threaded::Bool=false) where T
     dd = Vector{T}(undef, n)
     half = one(T)/2
     plan = _energy_plan(pot, n-1, order)
-    in_bigfloat = fill(false, n)
     workers = threaded ? min(n, Threads.nthreads()) : 1
     if workers == 1
-        _sample_epoly!(dd, in_bigfloat, pot, plan, odd, half, 0:n-1)
+        _sample_epoly!(dd, pot, plan, odd, half, 0:n-1)
     else
         @sync for worker in 1:workers
-            Threads.@spawn _sample_epoly!(dd, in_bigfloat, pot, plan, odd, half, worker-1:workers:n-1)
+            Threads.@spawn _sample_epoly!(dd, pot, plan, odd, half, worker-1:workers:n-1)
         end
     end
-    any(in_bigfloat) && _warn_bigfloat(T)
 
     # z_i - z_(i-k) = k(2i-k+1) for zero-based nodes i.
     for k = 1:n-1, i = n:-1:k+1
@@ -909,15 +907,65 @@ function find_epoly(pot::Potential{T}, order::Int; threaded::Bool=false) where T
     return coeffs
 end
 
-function _sample_epoly!(dd, in_bigfloat, pot::Potential, plan, odd, half, levels)
-    # Verify that a spawned worker sees the caller's BigFloat context.
-    _check_context(pot)
+function _sample_epoly!(dd, pot::Potential, plan, odd, half, levels)
     for ν in levels
-        corrections, in_bigfloat[ν+1] = _energies(pot, plan, ν, plan.N:plan.N)
-        ε = only(corrections)
+        ε = only(first(_energies(pot, plan, ν, plan.N:plan.N)))
         dd[ν+1] = odd ? ε / (ν + half) : ε
     end
     return nothing
+end
+
+# Polynomial Σ_i c[i+1]·u^i with the arithmetic that _scaled_energies needs. The
+# last two methods only take a constant polynomial or a number as second argument.
+struct _Poly{S}
+    c::Vector{S}
+end
+_Poly{S}(a::Int) where S = _Poly(S[a])
+Base.zero(::Type{_Poly{S}}) where S = _Poly(S[])
+Base.one(::Type{_Poly{S}}) where S = _Poly(S[1])
+Base.:*(a::Int, p::_Poly) = _Poly(a * p.c)
+Base.:*(p::_Poly, a::Int) = a * p
+_accumulator(::Type{_Poly{S}}) where S = _Poly(S[])
+function _muladd!(s::_Poly{S}, a::_Poly{S}, b::_Poly{S}) where S
+    (isempty(a.c) || isempty(b.c)) && return s
+    while length(s.c) < length(a.c) + length(b.c) - 1
+        push!(s.c, zero(S))
+    end
+    @inbounds for i in eachindex(a.c), j in eachindex(b.c)
+        s.c[i+j-1] = muladd(a.c[i], b.c[j], s.c[i+j-1])
+    end
+    return s
+end
+_mul!(s::_Poly, a::_Poly) = (s.c .*= only(a.c); s)
+_divexact!(s::_Poly, d::Int) = (s.c ./= d; s)
+
+# Energy polynomial of a floating-point potential from one solve. If s² is
+# proportional to K = 2ν+1, the level enters the moment recurrence only through
+# q ∝ u = 1/K², so running it on polynomials in u gives e_l(u) and
+#   ε_l(ν) ∝ K^(l/2+1)·e_l(1/K²).
+# See section 5 of docs/moment-energies.md. s² ~ √N/(2ω) at K = 1 keeps both the
+# highest and the lowest coefficients in range.
+function _direct_epoly(pot::Potential{T}, order::Int) where T
+    plan = _energy_plan(pot, 0, order; spread=sqrt(order + 2))
+    S = eltype(plan.w)
+    e = _scaled_energies(_EnergyPlan(plan.N, plan.active, plan.reachable, [_Poly([w]) for w in plan.w],
+                                     _Poly([zero(S), plan.q]), _ -> _Poly([plan.level(0)]), plan.unscale), 0)
+    c = e[order+1].c
+    if any(x -> _underflows(plan, x, order), c)
+        epoly = T.(_direct_epoly(_bigfloat_potential(pot), order))
+        _warn_bigfloat(T)
+        return epoly
+    end
+    # Horner's scheme in K = 2ν+1; every second power of K is absent.
+    degree = order ÷ 2 + 1
+    p = zeros(S, degree+1)
+    for k in 0:degree
+        for j in degree+1:-1:2
+            p[j] += 2p[j-1]
+        end
+        iseven(k) && k÷2 < length(c) && (p[1] += c[k÷2+1])
+    end
+    return T[plan.unscale(x, order) for x in p]
 end
 
 # Before v1.2 the order came first. Keep that form working until the next major release.
