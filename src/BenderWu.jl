@@ -268,6 +268,8 @@ perturbation order `l`.
 Odd orders vanish identically. Order l=0 returns the unperturbed harmonic
 energy ω·(ν + 1/2), where ω = √(2·vcoeffs[1]). Each call solves the
 recurrence through order `l`. Throws `ArgumentError` for negative `ν` or `l`.
+Couplings too far apart in strength for the element type are handled as in
+[`energy_coeffs`](@ref).
 
 # `l` is the BW recursion index, not the physical perturbation order
 
@@ -301,8 +303,9 @@ function ε_l(pot::Potential{T}, ν::Int, l::Int) where T
     _check_order(l)
     iszero(l) && return pot.ω * (ν + one(T)/2)
     (isodd(l) || last(_relative_degrees(pot, l)) < 0) && return zero(T)
-    plan = _energy_plan(pot, ν, l)
-    return plan.unscale(last(_scaled_energies(plan, ν)), l)
+    ε, in_bigfloat = _energies(pot, _energy_plan(pot, ν, l), ν, l:l)
+    in_bigfloat && _warn_bigfloat(T)
+    return only(ε)
 end
 
 # Minimum buffer size `(rows, cols)` for the iterative solver at quantum number
@@ -399,8 +402,8 @@ function fill_Akl!(Akl::AbstractMatrix, ε::AbstractVector, pot::Potential, ν::
         _fill_Akl!(Akl, ε, pot, ν, plan)
     else
         # The ε of the wave-function recurrence cancels badly in floating point
-        # at high ν. Return the energies from the moments, which can throw and
-        # therefore come first.
+        # at high ν. Return the energies from the moments, which can throw for
+        # BigFloat and therefore come first.
         energies = energy_coeffs(pot, ν, maxorder)
         _fill_Akl!(Akl, ε, pot, ν, plan)
         copyto!(ε, energies)
@@ -593,18 +596,7 @@ function _energy_plan(pot::Potential{T}, ν::Int, N::Int) where T<:AbstractFloat
     μ = minimum(fld(a - exponent(v[n+1]) - 1, n) for n in active)   # log2 of λs
     w = S[ldexp(v[n+1], μ*n - a - 1) / c for n in active]
     level(ν) = (S(ν) + one(S)/2) * (2 * ldexp(ω, -a - h) / c)
-    function unscale(e, l)
-        # The strongest coupling sets λ. If ε_l needs much weaker ones, it can
-        # underflow. A zero can also be exact. It counts as underflow if the
-        # product Π w_n^k_n, Σ n·k_n = l, can be below √floatmin, which leaves
-        # the other half of the exponent range to the moments. Some factor then
-        # has |w_n|^(l/n) < √floatmin.
-        if abs(e) < floatmin(S) && (!iszero(e) || any(abs(x)^(l/n) < sqrt(floatmin(S)) for (x, n) in zip(w, active)))
-            throw(ArgumentError("cannot compute ε_$l in $T: the terms of the potential are too far " *
-                                "apart in strength; use BigFloat or Rational coefficients"))
-        end
-        return T(ldexp(2c * e, a + h - μ*l + h*(l÷2)))
-    end
+    unscale(e, l) = T(ldexp(2c * e, a + h - μ*l + h*(l÷2)))
     return _EnergyPlan(pot, N, active, w, ldexp(1 / c, -a - 2h - 2), level, unscale)
 end
 
@@ -674,6 +666,33 @@ function _scaled_energies(plan::_EnergyPlan{S}, ν::Int) where S
     return e
 end
 
+# Whether the scaled energy e_l may have underflowed. The strongest coupling sets
+# λ, so this happens if ε_l needs much weaker ones. A zero can also be exact. It
+# counts as underflow if the product Π w_n^k_n, Σ n·k_n = l, can be below
+# √floatmin, which leaves the other half of the exponent range to the moments.
+# Some factor then has |w_n|^(l/n) < √floatmin.
+_underflows(plan, e, l) = false
+function _underflows(plan::_EnergyPlan{S}, e, l) where S<:AbstractFloat
+    abs(e) < floatmin(S) || return false
+    return !iszero(e) || any(abs(x)^(l/n) < sqrt(floatmin(S)) for (x, n) in zip(plan.w, plan.active))
+end
+
+# ε_l at level ν for each l in `orders`, and whether they come from BigFloat, which
+# takes over if one of them underflows. Callers warn once with _warn_bigfloat.
+function _energies(pot::Potential{T}, plan, ν::Int, orders) where T
+    e = _scaled_energies(plan, ν)
+    any(l -> _underflows(plan, e[l+1], l), orders) ||
+        return T[plan.unscale(e[l+1], l) for l in orders], false
+    T === BigFloat && throw(ArgumentError("the terms of the potential are too far apart in " *
+                                          "strength for BigFloat; use Rational coefficients"))
+    bigpot = Potential(BigFloat.(pot.vcoeffs))
+    ε, _ = _energies(bigpot, _energy_plan(bigpot, ν, plan.N), ν, orders)
+    return T.(ε), true
+end
+
+_warn_bigfloat(T) = @warn "The terms of the potential are too far apart in strength for $T. " *
+                          "Computing the energies in BigFloat and rounding back to $T."
+
 """
     energy_coeffs(pot, ν, maxorder)
 
@@ -688,10 +707,12 @@ so its cost hardly depends on `ν`. Rational potentials give exact results.
 Floating-point results are far more accurate at high levels than energies from
 the wave function. Digits are still lost where the contributions of different
 couplings to ε_l cancel, and high orders overflow, the earlier the higher the
-level. Throws `ArgumentError` if the terms of the potential differ so much in
-strength that an energy may have underflowed in the solver. To check a result,
-repeat it in `BigFloat` or with rational coefficients. `Float32` and `Float16`
-potentials are computed in `Float64` and rounded at the end.
+level. To check a result, repeat it in `BigFloat` or with rational coefficients.
+`Float32` and `Float16` potentials are computed in `Float64` and rounded at the
+end. If the terms of the potential differ so much in strength that an energy may
+have underflowed in the solver, the energies are computed in `BigFloat` at its
+current precision and rounded back, with a warning. A `BigFloat` potential throws
+an `ArgumentError` instead, but its range is so large that this hardly occurs.
 
 # Example
 ```julia
@@ -708,10 +729,10 @@ function energy_coeffs(pot::Potential{T}, ν::Int, maxorder::Int) where T
     N = maxorder - isodd(maxorder)      # odd orders vanish
     isempty(_active_up_to(pot, N)) && return ε
     plan = _energy_plan(pot, ν, N)
-    e = _scaled_energies(plan, ν)
-    for l in 2:2:N
-        plan.reachable[l+1] && (ε[l+1] = plan.unscale(e[l+1], l))
-    end
+    orders = [l for l in 2:2:N if plan.reachable[l+1]]
+    corrections, in_bigfloat = _energies(pot, plan, ν, orders)
+    in_bigfloat && _warn_bigfloat(T)
+    ε[orders .+ 1] = corrections
     return ε
 end
 
@@ -728,7 +749,8 @@ as there are coefficients. Divided differences and conversion to monomial
 coefficients take O(n²) arithmetic operations and are exact for rational
 potentials.
 
-Samples come from the solver behind [`energy_coeffs`](@ref). Pass
+Samples come from the solver behind [`energy_coeffs`](@ref), which may switch to
+`BigFloat` with a warning. The interpolation always uses the element type. Pass
 `threaded=true` to sample levels concurrently, up to the number of Julia threads.
 
 Returns a zero vector for odd orders and for even orders that cannot be
@@ -775,14 +797,16 @@ function find_epoly(pot::Potential{T}, order::Int; threaded::Bool=false) where T
     dd = Vector{T}(undef, n)
     half = one(T)/2
     plan = _energy_plan(pot, n-1, order)
+    in_bigfloat = fill(false, n)
     workers = threaded ? min(n, Threads.nthreads()) : 1
     if workers == 1
-        _sample_epoly!(dd, pot, plan, odd, half, 0:n-1)
+        _sample_epoly!(dd, in_bigfloat, pot, plan, odd, half, 0:n-1)
     else
         @sync for worker in 1:workers
-            Threads.@spawn _sample_epoly!(dd, pot, plan, odd, half, worker-1:workers:n-1)
+            Threads.@spawn _sample_epoly!(dd, in_bigfloat, pot, plan, odd, half, worker-1:workers:n-1)
         end
     end
+    any(in_bigfloat) && _warn_bigfloat(T)
 
     # z_i - z_(i-k) = k(2i-k+1) for zero-based nodes i.
     for k = 1:n-1, i = n:-1:k+1
@@ -814,11 +838,12 @@ function find_epoly(pot::Potential{T}, order::Int; threaded::Bool=false) where T
     return coeffs
 end
 
-function _sample_epoly!(dd, pot::Potential, plan, odd, half, levels)
+function _sample_epoly!(dd, in_bigfloat, pot::Potential, plan, odd, half, levels)
     # Verify that a spawned worker sees the caller's BigFloat context.
     _check_context(pot)
     for ν in levels
-        ε = plan.unscale(last(_scaled_energies(plan, ν)), plan.N)
+        corrections, in_bigfloat[ν+1] = _energies(pot, plan, ν, plan.N:plan.N)
+        ε = only(corrections)
         dd[ν+1] = odd ? ε / (ν + half) : ε
     end
     return nothing

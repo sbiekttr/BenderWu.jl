@@ -222,22 +222,36 @@ end
             @test close(energy_coeffs(Potential(vc), 0, Nmax)[1:N+1], exact(vc, 0, N))
         end
         # Couplings too far apart: ε₂ needs only the weak ones, alone or squared.
-        # An error rather than 0, and fill_Akl! leaves its buffers untouched.
+        # The energies come from BigFloat, with one warning per call.
+        warning = (:warn, r"too far apart .* for Float64.* BigFloat")
         for vc in ([0.5, 0.0, 1e-200, 0.0, 1e300], [0.5, 1e-100, 0.0, 0.0, 1e300])
             p = Potential(vc)
-            @test_throws "too far apart" energy_coeffs(p, 0, 4)
-            Akl, ε = fill!.(initialize_Akl_eps(p, 0, 4), 7)
-            @test_throws "too far apart" fill_Akl!(Akl, ε, p, 0, 4)
-            @test all(==(7), Akl) && all(==(7), ε)
-            @test close(energy_coeffs(p, 0, 2), exact(vc, 0, 2))
+            ε = @test_logs warning energy_coeffs(p, 0, 4)
+            @test ε isa Vector{Float64} && close(ε, exact(vc, 0, 4))
+            Akl, ε_fill = initialize_Akl_eps(p, 0, 4)
+            @test_logs warning fill_Akl!(Akl, ε_fill, p, 0, 4)
+            @test ε_fill == ε
+            @test close(@test_logs(energy_coeffs(p, 0, 2)), exact(vc, 0, 2))
         end
         # The same with equal couplings but very different powers.
-        @test_throws "too far apart" ε_l(Potential([2 => 128.0, 5 => 2.0^29, 130 => 2.0^29]), 0, 128)
+        p = Potential([2 => 128.0, 5 => 2.0^29, 130 => 2.0^29])
+        @test @test_logs(warning, ε_l(p, 0, 128)) ≈ last(exact(p.vcoeffs, 0, 128))
+        # find_epoly warns once for all levels.
+        p = Potential([2 => 0.5, 3 => 1e-200, 6 => 1e300])
+        epoly = find_epoly(Potential(Rational{BigInt}.(p.vcoeffs)), 6)
+        for threaded in (false, true)
+            @test @test_logs(warning, find_epoly(p, 6; threaded)) ≈ epoly
+        end
+        # Nothing is left to switch to for BigFloat. The buffers stay untouched.
+        p = Potential([2 => big(0.5), 4 => ldexp(big(1.0), -2^62 + 10), 6 => ldexp(big(1.0), 2^62 - 10)])
+        Akl, ε = fill!.(initialize_Akl_eps(p, 0, 4), 7)
+        @test_throws "too far apart" fill_Akl!(Akl, ε, p, 0, 4)
+        @test all(==(7), Akl) && all(==(7), ε)
         # x⁵ only enters in pairs, from order 6 on, so it must not affect the scale.
         @test ε_l(Potential([0.5, 0.0, 1e-100, 1e300]), 0, 4) ≈ -2.625e-200
-        # ε_l needs only its own order. An exact zero is no error.
-        @test ε_l(Potential([0.5, 0.0, 1e-200, 0.0, 1e300]), 0, 4) ≈ 1.875e300
-        @test iszero(ε_l(Potential([0.5, 6.0, 66.0]), 0, 2))
+        # ε_l needs only its own order. An exact zero needs no BigFloat.
+        @test @test_logs(ε_l(Potential([0.5, 0.0, 1e-200, 0.0, 1e300]), 0, 4)) ≈ 1.875e300
+        @test iszero(@test_logs(ε_l(Potential([0.5, 6.0, 66.0]), 0, 2)))
         # Float32 and Float16 have too little range for the scaled recurrence.
         for (vc, ν, l) in [(Float32[0.5, 0.0, 1/512], 100, 80), (Float16[0.5, 0.0, 1/512], 100, 12)]
             @test ε_l(Potential(vc), ν, l) ≈ last(exact(vc, ν, l))
