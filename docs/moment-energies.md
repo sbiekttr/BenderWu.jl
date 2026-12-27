@@ -138,8 +138,8 @@ Both $s^2$ and $\lambda s$ are powers of two, so the scaling itself adds no roun
 One coupling, the strongest in this sense, determines $\lambda s$.
 An energy that only involves much weaker ones can underflow in scaled form.
 In `Float64` this takes couplings hundreds of orders of magnitude apart, or very different powers of $x$ with large couplings.
-The solver then repeats the calculation in `BigFloat`, rounds the energies back and prints a warning.
-It also does so for an energy that is exactly zero if the couplings alone could explain the zero by underflow.
+The solver then repeats the calculation in `BigFloat`, takes the affected energies from there, rounds them back and prints a warning.
+It also does so for an energy that is exactly zero if the couplings that can enter it could explain the zero by underflow.
 `BigFloat` potentials throw an `ArgumentError` instead, but their range is so large that this hardly occurs.
 
 Energies taken from the Bender-Wu recurrence lose all digits at high levels, because $\varepsilon_l$ is a small difference of large wave-function coefficients.

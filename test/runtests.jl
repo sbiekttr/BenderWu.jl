@@ -266,6 +266,12 @@ end
         # ε_l needs only its own order. An exact zero needs no BigFloat.
         @test @test_logs(ε_l(Potential([0.5, 0.0, 1e-200, 0.0, 1e300]), 0, 4)) ≈ 1.875e300
         @test iszero(@test_logs(ε_l(Potential([0.5, 6.0, 66.0]), 0, 2)))
+        # Nor does ε₂(0) = 0 here, because the tiny x⁶ enters only from order 4 on.
+        for T in (Float64, BigFloat)
+            p = Potential(T[0.5, 3, 16.5, 0, floatmin(T)])
+            @test @test_logs(energy_coeffs(p, 0, 4)) == [ε_l(p, 0, l) for l in 0:4]
+            @test @test_logs(energy_polynomials(p, 4)) == [find_epoly(p, l) for l in 0:4]
+        end
         # Float32 and Float16 have too little range for the scaled recurrence.
         for (vc, ν, l) in [(Float32[0.5, 0.0, 1/512], 100, 80), (Float16[0.5, 0.0, 1/512], 100, 12)]
             @test ε_l(Potential(vc), ν, l) ≈ last(exact(vc, ν, l))
@@ -406,14 +412,21 @@ end
                 @test energy_polynomials(p, 14; threaded=true) == [find_epoly(p, l) for l in 0:14]
             end
         end
-        # Couplings too far apart for order 4, but not for order 2: one warning
-        # for all levels, and accurate results for both.
+        # The strong x⁶ enters at order 4 and sets the scales, so ε₂, which needs
+        # only the weak x⁴, underflows: one warning for all levels, and accurate
+        # results for both orders.
         p = Potential([0.5, 0.0, 1e-200, 0.0, 1e300])
         exact = energy_polynomials(Potential(Rational{BigInt}.(p.vcoeffs)), 4)
         for threaded in (false, true)
             epolys = @test_logs (:warn, r"too far apart") energy_polynomials(p, 4; threaded)
             @test all(isapprox.(epolys, exact; rtol = 1e-14))
         end
+        # Here only ε₆ underflows. ε₄ is close to floatmax and rounds to Inf in
+        # BigFloat, so it must keep the result of the shared solve.
+        p = Potential([2 => 49/128, 6 => 9.175725375859737e306, 8 => 1.0])
+        epolys = @test_logs (:warn, r"too far apart") energy_polynomials(p, 6)
+        @test all(isfinite, epolys[5]) && epolys[5] == find_epoly(p, 4)
+        @test epolys[7] ≈ find_epoly(Potential(Rational{BigInt}.(p.vcoeffs)), 6)
     end
 
     @testset "Threaded polynomial sampling" begin

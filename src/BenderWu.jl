@@ -739,30 +739,33 @@ end
 
 # Whether the scaled energy e_l may have underflowed. The strongest coupling sets
 # λ, so this happens if ε_l needs much weaker ones. A zero can also be exact. It
-# counts as underflow if the product Π w_n^k_n, Σ n·k_n = l, can be below
+# counts as underflow if a product Π w_n^k_n, Σ n·k_n = l, can be below
 # √floatmin, which leaves the other half of the exponent range to the moments.
-# Some factor then has |w_n|^(l/n) < √floatmin.
+# Some factor then has |w_n|^(l/n) < √floatmin. Only n for which l-n is reachable
+# occur in such a product.
 _underflows(plan, e, l) = false
 function _underflows(plan::_EnergyPlan{S}, e, l) where S<:AbstractFloat
     abs(e) < floatmin(S) || return false
-    return !iszero(e) || any(abs(x)^(l/n) < sqrt(floatmin(S)) for (x, n) in zip(plan.w, plan.active))
+    return !iszero(e) || any(n <= l && plan.reachable[l-n+1] && abs(x)^(l/n) < sqrt(floatmin(S))
+                             for (x, n) in zip(plan.w, plan.active))
 end
 
-# ε_l at level ν for each l in `orders`, and whether they come from BigFloat, which
-# takes over if one of them underflows. Callers warn once with _warn_bigfloat.
+# ε_l at level ν for each l in `orders`, and whether any of them come from BigFloat,
+# which takes over for those that underflow. Callers warn once with _warn_bigfloat.
 function _energies(pot::Potential{T}, plan, ν::Int, orders) where T
     e = _scaled_energies(plan, ν)
-    any(l -> _underflows(plan, e[l+1], l), orders) ||
-        return T[plan.unscale(e[l+1], l) for l in orders], false
+    ε = T[plan.unscale(e[l+1], l) for l in orders]
+    affected = findall(l -> _underflows(plan, e[l+1], l), orders)
+    isempty(affected) && return ε, false
     T === BigFloat && throw(ArgumentError("the terms of the potential are too far apart in " *
                                           "strength for BigFloat; use Rational coefficients"))
     bigpot = Potential(BigFloat.(pot.vcoeffs))
-    ε, _ = _energies(bigpot, _energy_plan(bigpot, ν, plan.N), ν, orders)
-    return T.(ε), true
+    ε[affected], _ = _energies(bigpot, _energy_plan(bigpot, ν, plan.N), ν, orders[affected])
+    return ε, true
 end
 
 _warn_bigfloat(T) = @warn "The terms of the potential are too far apart in strength for $T. " *
-                          "Computing the energies in BigFloat and rounding back to $T."
+                          "Computing the affected energies in BigFloat and rounding back to $T."
 
 """
     energy_coeffs(pot, ν, maxorder)
@@ -781,7 +784,7 @@ couplings to ε_l cancel, and high orders overflow, the earlier the higher the
 level. To check a result, repeat it in `BigFloat` or with rational coefficients.
 `Float32` and `Float16` potentials are computed in `Float64` and rounded at the
 end. If the terms of the potential differ so much in strength that an energy may
-have underflowed in the solver, the energies are computed in `BigFloat` at its
+have underflowed in the solver, that energy is computed in `BigFloat` at its
 current precision and rounded back, with a warning. A `BigFloat` potential throws
 an `ArgumentError` instead, but its range is so large that this hardly occurs.
 
@@ -853,9 +856,10 @@ epoly = find_epoly(pot, 2)          # first correction for quartic oscillator
 evaluate_epoly(3, epoly)            # energy correction at ν = 3
 ```
 """
-function find_epoly(pot::Potential, order::Int; threaded::Bool=false)
+function find_epoly(pot::Potential{T}, order::Int; threaded::Bool=false) where T
     _check_order(order)
     _check_context(pot)
+    isodd(order) && return zeros(T, order ÷ 2 + 2)
     return only(_epolys(pot, order:order, threaded))
 end
 
@@ -872,10 +876,12 @@ the number of Julia threads. Throws `ArgumentError` for negative `maxorder`.
 
 Rational potentials give exact results. For floating-point potentials, the
 accuracy notes of [`find_epoly`](@ref) apply to each order. If the terms of the
-potential are too far apart in strength for one of the orders, the solver
-switches to `BigFloat` with one warning, or throws for a `BigFloat` potential, as
-in [`energy_coeffs`](@ref). Lower orders can then differ from `find_epoly` in the
-last digits.
+potential are too far apart in strength for one of the orders, the solver takes
+the affected energies from `BigFloat` with one warning, or throws for a `BigFloat`
+potential, as in [`energy_coeffs`](@ref). All orders share the scales set by
+`maxorder`, so this can happen where `find_epoly` alone does not need it. The
+samples can then differ by rounding errors, which the interpolation amplifies at
+high order.
 
 # Example
 ```julia
