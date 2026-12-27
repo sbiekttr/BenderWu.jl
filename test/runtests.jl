@@ -254,6 +254,15 @@ end
         p = Potential([2 => 0.5, 3 => 1e-200, 6 => 1e300])
         epoly = find_epoly(Potential(Rational{BigInt}.(p.vcoeffs)), 6)
         @test @test_logs(warning, find_epoly(p, 6)) ≈ epoly
+        # Here ε₅₆ is normal in scaled form, but sums subnormal terms with the square
+        # of the weak x³. Weak couplings that cause no underflow need no BigFloat.
+        p = Potential([0.5, 1e-158, 0.0, 0.99])
+        q = Potential(Rational{BigInt}.(p.vcoeffs))
+        @test last(@test_logs(warning, energy_coeffs(p, 0, 56))) ≈ ε_l(q, 0, 56) rtol = 1e-15
+        @test close(@test_logs(warning, find_epoly(p, 56)), find_epoly(q, 56))
+        p = Potential([0.5, 1e-8, 1e-3])
+        @test_logs energy_coeffs(p, 0, 300)
+        @test_logs find_epoly(p, 60)
         # Nothing is left to switch to for BigFloat. The buffers stay untouched.
         p = Potential([2 => big(0.5), 4 => ldexp(big(1.0), -2^62 + 10), 6 => ldexp(big(1.0), 2^62 - 10)])
         Akl, ε = fill!.(initialize_Akl_eps(p, 0, 4), 7)

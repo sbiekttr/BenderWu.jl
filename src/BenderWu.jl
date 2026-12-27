@@ -738,17 +738,19 @@ function _scaled_energies(plan::_EnergyPlan{S}, ν::Int) where S
     return e
 end
 
-# Whether the scaled energy e_l may have underflowed. The strongest coupling sets
-# λ, so this happens if ε_l needs much weaker ones. A zero can also be exact. It
-# counts as underflow if a product Π w_n^k_n, Σ n·k_n = l, can be below
-# √floatmin, which leaves the other half of the exponent range to the moments.
-# Some factor then has |w_n|^(l/n) < √floatmin. Only n for which l-n is reachable
-# occur in such a product.
+# Whether the scaled energy e_l, or a coefficient of its polynomial, may have lost
+# digits to underflow. The strongest coupling sets λ, so this happens if ε_l needs
+# much weaker ones. A subnormal value always counts. A zero can also be exact, and
+# a value below √floatmin can be accurate or a sum of subnormal terms times large
+# factors. These count if a product Π w_n^k_n, Σ n·k_n = l, can be below √floatmin,
+# which leaves the other half of the exponent range to the moments. Some factor
+# then has |w_n|^(l/n) < √floatmin. Only n for which l-n is reachable occur in such
+# a product.
 _underflows(plan, e, l) = false
 function _underflows(plan::_EnergyPlan{S}, e, l) where S<:AbstractFloat
-    abs(e) < floatmin(S) || return false
-    return !iszero(e) || any(n <= l && plan.reachable[l-n+1] && abs(x)^(l/n) < sqrt(floatmin(S))
-                             for (x, n) in zip(plan.w, plan.active))
+    abs(e) < sqrt(floatmin(S)) || return false
+    return 0 < abs(e) < floatmin(S) || any(n <= l && plan.reachable[l-n+1] && abs(x)^(l/n) < sqrt(floatmin(S))
+                                           for (x, n) in zip(plan.w, plan.active))
 end
 
 # ε_l at level ν for each l in `orders`, and whether any of them come from BigFloat,
@@ -788,7 +790,7 @@ couplings to ε_l cancel, and high orders overflow, the earlier the higher the
 level. To check a result, repeat it in `BigFloat` or with rational coefficients.
 `Float32` and `Float16` potentials are computed in `Float64` and rounded at the
 end. If the terms of the potential differ so much in strength that an energy may
-have underflowed in the solver, that energy is computed in `BigFloat` at its
+have lost digits to underflow, that energy is computed in `BigFloat` at its
 current precision and rounded back, with a warning. A `BigFloat` potential throws
 an `ArgumentError` instead, but its range is so large that this hardly occurs.
 
