@@ -102,7 +102,7 @@ The coefficient type decides the arithmetic.
 |---|---|---|---|
 | `Rational`, e.g. `1//2` | exact | exact coefficients at any order | $2 c_2$ must be the square of a rational, so that $\omega$ is rational |
 | `BigFloat` | any precision you set | high orders when $\omega$ is irrational | build the potential inside `setprecision`, see [Precision](#precision) |
-| `Float64` | double precision | fast energies, also at excited levels | high orders overflow, for the quartic at order 282 for $\nu = 0$ and 152 for $\nu = 1000$; polynomial fits in $\nu$ lose accuracy with order, see [below](#energy-as-a-polynomial-in-ν) |
+| `Float64` | double precision | fast energies, also at excited levels | high orders overflow, for the quartic at order 282 for $\nu = 0$ and 152 for $\nu = 1000$ |
 
 Integer coefficients become `Float64`.
 `Rational{Int}` becomes `Rational{BigInt}`, so high orders cannot overflow.
@@ -179,18 +179,17 @@ epoly_taylor_derivatives(p)   # [3//2, 3//1], the first and second derivative at
 ```
 
 `energy_polynomials(pot, N)` returns the polynomials of all orders up to $N$, with order $l$ in entry `l+1`.
-It solves each sample level once for all orders, so use it instead of calling `find_epoly` for one order after another:
+All orders share the same solves, so use it instead of calling `find_epoly` for one order after another:
 
 ```julia
 polys = energy_polynomials(pot, 100)
 polys[3] == p                 # true
 ```
 
-The parity of the polynomial in $\nu+\tfrac12$ allows both functions to use about half as many sample levels as there are coefficients.
-Pass `threaded=true` to either one to sample levels in parallel when Julia has multiple threads.
-
-Recovering monomial coefficients becomes ill-conditioned at high orders even with this symmetry.
-Use rational coefficients for exact results, or check a `BigFloat` calculation by repeating it at higher precision.
+For rational potentials, both functions interpolate exact energies at several levels.
+Pass `threaded=true` to compute them in parallel when Julia has multiple threads.
+For floating-point potentials, a single solve gives the coefficients directly, about as accurately as the energies.
+At order 50 of $V = \tfrac12 x^2 + x^3 + x^4$, the worst relative error in `Float64` is 9e-15.
 
 ### Wave functions
 

@@ -250,12 +250,19 @@ end
         # The same with equal couplings but very different powers.
         p = Potential([2 => 128.0, 5 => 2.0^29, 130 => 2.0^29])
         @test @test_logs(warning, ε_l(p, 0, 128)) ≈ last(exact(p.vcoeffs, 0, 128))
-        # find_epoly warns once for all levels.
+        # find_epoly falls back in the same way.
         p = Potential([2 => 0.5, 3 => 1e-200, 6 => 1e300])
         epoly = find_epoly(Potential(Rational{BigInt}.(p.vcoeffs)), 6)
-        for threaded in (false, true)
-            @test @test_logs(warning, find_epoly(p, 6; threaded)) ≈ epoly
-        end
+        @test @test_logs(warning, find_epoly(p, 6)) ≈ epoly
+        # Here ε₅₆ is normal in scaled form, but sums subnormal terms with the square
+        # of the weak x³. Weak couplings that cause no underflow need no BigFloat.
+        p = Potential([0.5, 1e-158, 0.0, 0.99])
+        q = Potential(Rational{BigInt}.(p.vcoeffs))
+        @test last(@test_logs(warning, energy_coeffs(p, 0, 56))) ≈ ε_l(q, 0, 56) rtol = 1e-15
+        @test close(@test_logs(warning, find_epoly(p, 56)), find_epoly(q, 56))
+        p = Potential([0.5, 1e-8, 1e-3])
+        @test_logs energy_coeffs(p, 0, 300)
+        @test_logs find_epoly(p, 60)
         # Nothing is left to switch to for BigFloat. The buffers stay untouched.
         p = Potential([2 => big(0.5), 4 => ldexp(big(1.0), -2^62 + 10), 6 => ldexp(big(1.0), 2^62 - 10)])
         Akl, ε = fill!.(initialize_Akl_eps(p, 0, 4), 7)
@@ -350,24 +357,20 @@ end
     end
 
     @testset "find_epoly and evaluate_epoly" begin
-        # Coefficient recovery is ill-conditioned, so round trips at integer ν
-        # do not test accuracy; compare every coefficient with the exact result.
-        # The mixed x³ + x⁴ case is the worse-conditioned one.
-        for (v, l) in [([1//2, 0//1, 1//1], 30), ([1//2, 1//1, 1//1], 20)]
-            e_r  = find_epoly(Potential(v), l)
-            e_bf = setprecision(BigFloat, 256) do
-                find_epoly(Potential(BigFloat.(v)), l)
-            end
-            @test eltype(e_bf) == BigFloat
-            @test length(e_bf) == length(e_r)
-            @test all(isapprox(a, BigFloat(b); rtol = BigFloat(10)^-30)
-                      for (a, b) in zip(e_bf, e_r))
+        # Floats solve for the polynomial, rationals interpolate it. Compare every
+        # coefficient: round trips at integer ν hide errors. Interpolation in
+        # Float64 gives a relative error of 3 for the double well at order 50 (issue #23).
+        close(a, b, rtol) = length(a) == length(b) && all(isapprox(x, y; rtol) for (x, y) in zip(a, b))
+        for (v, l) in [([1//2, 0//1, 1//1], 48), ([1//2, -1//1, 1//2], 50),
+                       ([2//1, 1//4, -1//8, 1//2, 1//16], 30)]
+            e_r = find_epoly(Potential(v), l)
+            @test close(find_epoly(Potential(Float64.(v)), l), e_r, 1e-13)
+            e_bf = setprecision(() -> find_epoly(Potential(BigFloat.(v)), l), BigFloat, 256)
+            @test eltype(e_bf) == BigFloat && close(e_bf, e_r, big(10.0)^-73)
         end
-        # Reflection-based sampling keeps the quartic fit accurate at order 20.
-        e_f = find_epoly(pot, 20)
-        e_r = find_epoly(Potential([1//2, 0//1, 1//1]), 20)
-        @test length(e_f) == length(e_r)
-        @test all(isapprox(a, Float64(b); rtol = 1e-10) for (a, b) in zip(e_f, e_r))
+        # Weak couplings at high order stay in the range of Float64.
+        p = Potential([0.5, 0.0, 1/128])
+        @test evaluate_epoly(0, @test_logs(find_epoly(p, 298))) ≈ ε_l(p, 0, 298)
 
         # Layout and element type for every supported numeric type.
         @test find_epoly(pot, 0) ≈ [0.5, 1.0]
@@ -406,21 +409,14 @@ end
             epolys = energy_polynomials(p, N)
             @test all(epolys[l+1] == find_epoly(p, l) for l in orders)
         end
-        setprecision(BigFloat, 128) do
-            setrounding(BigFloat, RoundDown) do
-                p = Potential(BigFloat.([1//2, 1, 1]))
-                @test energy_polynomials(p, 14; threaded=true) == [find_epoly(p, l) for l in 0:14]
-            end
-        end
+        p = Potential(BigFloat.([1//2, 1, 1]))
+        @test energy_polynomials(p, 14) == [find_epoly(p, l) for l in 0:14]
         # The strong x⁶ enters at order 4 and sets the scales, so ε₂, which needs
-        # only the weak x⁴, underflows: one warning for all levels, and accurate
-        # results for both orders.
+        # only the weak x⁴, underflows: one warning, and accurate results for both.
         p = Potential([0.5, 0.0, 1e-200, 0.0, 1e300])
         exact = energy_polynomials(Potential(Rational{BigInt}.(p.vcoeffs)), 4)
-        for threaded in (false, true)
-            epolys = @test_logs (:warn, r"too far apart") energy_polynomials(p, 4; threaded)
-            @test all(isapprox.(epolys, exact; rtol = 1e-14))
-        end
+        epolys = @test_logs (:warn, r"too far apart") energy_polynomials(p, 4)
+        @test all(isapprox.(epolys, exact; rtol = 1e-14))
         # Here only ε₆ underflows. ε₄ is close to floatmax and rounds to Inf in
         # BigFloat, so it must keep the result of the shared solve.
         p = Potential([2 => 49/128, 6 => 9.175725375859737e306, 8 => 1.0])
@@ -436,12 +432,6 @@ end
             @test epoly == find_epoly(p, l)
             # Check both reflection parities at a level outside the sample.
             @test evaluate_epoly(8, epoly) == ε_l(p, 8, l)
-        end
-        setprecision(BigFloat, 128) do
-            setrounding(BigFloat, RoundDown) do
-                p_bf = Potential(BigFloat.([1//2, 1, 1]))
-                @test find_epoly(p_bf, 14; threaded=true) == find_epoly(p_bf, 14)
-            end
         end
     end
 
