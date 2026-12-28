@@ -178,8 +178,16 @@ evaluate_epoly(3, p)          # 75//4, equal to ε_l(pot, 3, 2)
 epoly_taylor_derivatives(p)   # [3//2, 3//1], the first and second derivative at ν = 0
 ```
 
-The parity of the polynomial in $\nu+\tfrac12$ lets `find_epoly` use about half as many sample levels as there are coefficients.
-Pass `threaded=true` to sample levels in parallel when Julia has multiple threads.
+`energy_polynomials(pot, N)` returns the polynomials of all orders up to $N$, with order $l$ in entry `l+1`.
+It solves each sample level once for all orders, so use it instead of calling `find_epoly` for one order after another:
+
+```julia
+polys = energy_polynomials(pot, 100)
+polys[3] == p                 # true
+```
+
+The parity of the polynomial in $\nu+\tfrac12$ allows both functions to use about half as many sample levels as there are coefficients.
+Pass `threaded=true` to either one to sample levels in parallel when Julia has multiple threads.
 
 Recovering monomial coefficients becomes ill-conditioned at high orders even with this symmetry.
 Use rational coefficients for exact results, or check a `BigFloat` calculation by repeating it at higher precision.
@@ -210,7 +218,7 @@ Build it inside `setprecision`:
 ```julia
 polys = setprecision(BigFloat, 256) do
     pot = Potential([2 => BigFloat(1//2), 4 => BigFloat(1)])
-    [find_epoly(pot, l) for l in 0:2:50]
+    energy_polynomials(pot, 50)
 end
 ```
 
@@ -232,6 +240,7 @@ Start from exact values as well.
 | `initialize_Akl_eps(pot, ν, N)` | zeroed arrays `(Akl, ε)` sized for orders up to `N` |
 | `fill_Akl!(Akl, ε, pot, ν, N)` | `nothing`, and fills $\varepsilon_l^{(\nu)}$ into `ε[l+1]` and $A_{k,l}^{(\nu)}$ into `Akl[k+1, l+1]` |
 | `find_epoly(pot, l; threaded=false)` | the coefficients of $\varepsilon_l^{(\nu)}$ as a polynomial in $\nu$ |
+| `energy_polynomials(pot, N; threaded=false)` | the polynomials of `find_epoly` for $l \le N$ in entry `l+1` |
 | `evaluate_epoly(ν, p)` | the polynomial `p` at `ν` |
 | `epoly_taylor_derivatives(p)` | the derivatives of `p` at $\nu = 0$, with the `k`-th derivative in entry `k` |
 | `eigenstate_coeffs(pot, ν, N)` | the wave-function coefficients $A_{k,l}^{(\nu)}$ for $l \le N$ in `Akl[k+1, l+1]` |

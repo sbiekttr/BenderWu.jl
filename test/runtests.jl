@@ -266,6 +266,12 @@ end
         # ε_l needs only its own order. An exact zero needs no BigFloat.
         @test @test_logs(ε_l(Potential([0.5, 0.0, 1e-200, 0.0, 1e300]), 0, 4)) ≈ 1.875e300
         @test iszero(@test_logs(ε_l(Potential([0.5, 6.0, 66.0]), 0, 2)))
+        # Nor does ε₂(0) = 0 here, because the tiny x⁶ enters only from order 4 on.
+        for T in (Float64, BigFloat)
+            p = Potential(T[0.5, 3, 16.5, 0, floatmin(T)])
+            @test @test_logs(energy_coeffs(p, 0, 4)) == [ε_l(p, 0, l) for l in 0:4]
+            @test @test_logs(energy_polynomials(p, 4)) == [find_epoly(p, l) for l in 0:4]
+        end
         # Float32 and Float16 have too little range for the scaled recurrence.
         for (vc, ν, l) in [(Float32[0.5, 0.0, 1/512], 100, 80), (Float16[0.5, 0.0, 1/512], 100, 12)]
             @test ε_l(Potential(vc), ν, l) ≈ last(exact(vc, ν, l))
@@ -339,6 +345,7 @@ end
         @test_throws ArgumentError max_k(pot, 0, -2)
         @test_throws ArgumentError find_epoly(pot, -1)
         @test_throws ArgumentError find_epoly(pot, -2)
+        @test_throws ArgumentError energy_polynomials(pot, -1)
         @test_throws ArgumentError initialize_Akl_eps(pot, -1, 4)
     end
 
@@ -377,6 +384,49 @@ end
         end
         @test_throws ArgumentError evaluate_epoly(0, Float64[])
         @test (@test_deprecated find_epoly(2, pot)) == find_epoly(pot, 2)
+    end
+
+    @testset "energy_polynomials matches find_epoly at every order" begin
+        # Harmonic, quartic, cubic+quartic with ω ≠ 1, quintic (first even order
+        # is 6), sextic+octic. The odd maxorder ends on a vanishing order.
+        for vc in ([9//8], [1//2, 0//1, 1//1], [9//8, 1//3, -2//7], [1//2, 0//1, 0//1, 1//1],
+                   [1//2, 0//1, 0//1, 0//1, 1//1, 0//1, 1//1]), threaded in (false, true)
+            p = Potential(vc)
+            epolys = energy_polynomials(p, 21; threaded)
+            @test epolys isa Vector{Vector{Rational{BigInt}}}
+            @test epolys == [find_epoly(p, l) for l in 0:21]
+        end
+        @test energy_polynomials(pot, 0) == [[0.5, 1.0]]
+        # Floats: the scales of the solver depend on maxorder, but they are powers
+        # of two, so the results are identical. In the first case, orders near
+        # maxorder overflow, which must not affect the lower ones.
+        for (vc, N, orders) in [([0.5, 1.0, 1.0], 300, 0:6:96), ([0.5, 1e-8, 1e-3], 120, 0:6:120),
+                                (Float32[0.5, 0.0, 1/128], 80, 0:6:36)]
+            p = Potential(vc)
+            epolys = energy_polynomials(p, N)
+            @test all(epolys[l+1] == find_epoly(p, l) for l in orders)
+        end
+        setprecision(BigFloat, 128) do
+            setrounding(BigFloat, RoundDown) do
+                p = Potential(BigFloat.([1//2, 1, 1]))
+                @test energy_polynomials(p, 14; threaded=true) == [find_epoly(p, l) for l in 0:14]
+            end
+        end
+        # The strong x⁶ enters at order 4 and sets the scales, so ε₂, which needs
+        # only the weak x⁴, underflows: one warning for all levels, and accurate
+        # results for both orders.
+        p = Potential([0.5, 0.0, 1e-200, 0.0, 1e300])
+        exact = energy_polynomials(Potential(Rational{BigInt}.(p.vcoeffs)), 4)
+        for threaded in (false, true)
+            epolys = @test_logs (:warn, r"too far apart") energy_polynomials(p, 4; threaded)
+            @test all(isapprox.(epolys, exact; rtol = 1e-14))
+        end
+        # Here only ε₆ underflows. ε₄ is close to floatmax and rounds to Inf in
+        # BigFloat, so it must keep the result of the shared solve.
+        p = Potential([2 => 49/128, 6 => 9.175725375859737e306, 8 => 1.0])
+        epolys = @test_logs (:warn, r"too far apart") energy_polynomials(p, 6)
+        @test all(isfinite, epolys[5]) && epolys[5] == find_epoly(p, 4)
+        @test epolys[7] ≈ find_epoly(Potential(Rational{BigInt}.(p.vcoeffs)), 6)
     end
 
     @testset "Threaded polynomial sampling" begin
@@ -439,6 +489,7 @@ end
             @test_throws ArgumentError eigenstate_coeffs(pot_64, 0, 4)
             @test_throws ArgumentError find_epoly(pot_64, 4)
             @test_throws ArgumentError find_epoly(pot_64, 3)
+            @test_throws ArgumentError energy_polynomials(pot_64, 0)
             @test precision(ε_l(Potential(BigFloat.([0.5, 0.0, 1.0])), 0, 4)) == 256
             # Fixed-precision types have no context to bind to.
             @test ε_l(pot, 0, 2) == 3/4
