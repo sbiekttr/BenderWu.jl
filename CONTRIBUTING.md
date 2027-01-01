@@ -3,7 +3,7 @@
 ## Development setup
 
 ```bash
-git clone https://github.com/schenkse/BenderWu.jl
+git clone https://github.com/sbiekttr/BenderWu.jl
 cd BenderWu.jl
 julia --project=. -e 'using Pkg; Pkg.instantiate()'
 ```
