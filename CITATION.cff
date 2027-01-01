@@ -5,5 +5,5 @@ abstract: "Perturbation series for one-dimensional quantum systems with polynomi
 authors:
   - family-names: Schenk
     given-names: Sebastian
-repository-code: "https://github.com/schenkse/BenderWu.jl"
+repository-code: "https://github.com/sbiekttr/BenderWu.jl"
 license: MIT

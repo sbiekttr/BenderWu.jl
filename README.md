@@ -30,7 +30,7 @@ $$
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/schenkse/BenderWu.jl", rev="stable")
+Pkg.add(url="https://github.com/sbiekttr/BenderWu.jl", rev="stable")
 ```
 
 The `stable` branch follows the latest release, and `Pkg.update()` moves you to each new one.
